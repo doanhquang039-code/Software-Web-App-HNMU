@@ -1,0 +1,26 @@
+namespace WebChamThi.API.Models;
+
+public class Classroom
+{
+    public int Id { get; set; }
+    public string Code { get; set; } = string.Empty;      // VD: CS101-K20
+    public string JoinCode { get; set; } = string.Empty;  // Mã 6 ký tự cho SV tự vào lớp
+    public string Name { get; set; } = string.Empty;      // VD: Cấu trúc dữ liệu & Giải thuật - Nhóm 1
+    public int TeacherId { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+    public User Teacher { get; set; } = null!;
+    public ICollection<ClassroomStudent> Students { get; set; } = new List<ClassroomStudent>();
+    public ICollection<Exam> Exams { get; set; } = new List<Exam>();
+}
+
+public class ClassroomStudent
+{
+    public int ClassroomId { get; set; }
+    public int StudentId { get; set; }
+    public DateTime JoinedAt { get; set; } = DateTime.UtcNow;
+
+    public Classroom Classroom { get; set; } = null!;
+    public User Student { get; set; } = null!;
+}
+

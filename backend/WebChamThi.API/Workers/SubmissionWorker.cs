@@ -1,9 +1,11 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using WebChamThi.API.Data;
 using WebChamThi.API.Hubs;
 using WebChamThi.API.Models;
 using WebChamThi.API.Services;
+using WebChamThi.API.Services.Grading;
 
 namespace WebChamThi.API.Workers;
 
@@ -12,17 +14,23 @@ public class SubmissionWorker : BackgroundService
     private readonly SubmissionQueue _queue;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IHubContext<GradingHub> _hubContext;
+    private readonly SqlGraderService _sqlGrader;
+    private readonly DockerCodeRunner _dockerRunner;
     private readonly ILogger<SubmissionWorker> _logger;
 
     public SubmissionWorker(
         SubmissionQueue queue,
         IServiceScopeFactory scopeFactory,
         IHubContext<GradingHub> hubContext,
+        SqlGraderService sqlGrader,
+        DockerCodeRunner dockerRunner,
         ILogger<SubmissionWorker> logger)
     {
         _queue = queue;
         _scopeFactory = scopeFactory;
         _hubContext = hubContext;
+        _sqlGrader = sqlGrader;
+        _dockerRunner = dockerRunner;
         _logger = logger;
     }
 
@@ -58,15 +66,37 @@ public class SubmissionWorker : BackgroundService
         await db.SaveChangesAsync(ct);
         await NotifyAsync(submission, ct);
 
-        // 2. Phân luồng chấm Code (Docker Sandbox) hoặc Tự luận (AI Rubric)
-        if (submission.Question.Type == QuestionType.Code)
+        // 2. Phân luồng chấm: Trắc nghiệm / Code (Docker Sandbox) / Tự luận (AI Rubric)
+        if (submission.Question.Type == QuestionType.MultipleChoice)
         {
-            // TODO: Tích hợp Docker.DotNet chạy test cases thực tế
-            await Task.Delay(500, ct);
-            submission.Status = SubmissionStatus.Accepted;
-            submission.Score = submission.Question.MaxScore;
-            submission.ExecutionTimeMs = 45;
-            submission.MemoryUsedKb = 10240;
+            var isCorrect = string.Equals(
+                submission.EssayAnswer?.Trim(),
+                submission.Question.CorrectOption?.Trim(),
+                StringComparison.OrdinalIgnoreCase);
+
+            submission.Status = isCorrect ? SubmissionStatus.Accepted : SubmissionStatus.WrongAnswer;
+            submission.Score = isCorrect ? submission.Question.MaxScore : 0m;
+        }
+        else if (submission.Question.Type == QuestionType.Code)
+        {
+            var lang = submission.Language?.Trim().ToLowerInvariant() ?? "";
+            var source = submission.SourceCode ?? "";
+            var result = lang == "sql"
+                ? await _sqlGrader.GradeAsync(source, submission.Question.TestCases, ct)
+                : await _dockerRunner.RunAsync(lang, source, submission.Question.TestCases, ct);
+
+            submission.Status = result.OverallStatus;
+            submission.ExecutionTimeMs = result.MaxExecutionTimeMs;
+            submission.MemoryUsedKb = result.MemoryUsedKb;
+            submission.Score = result.TotalCount > 0
+                ? Math.Round(submission.Question.MaxScore * result.PassedCount / result.TotalCount, 2)
+                : 0m;
+            submission.AiFeedbackJson = JsonSerializer.Serialize(new
+            {
+                result.PassedCount,
+                result.TotalCount,
+                Details = result.Details
+            });
         }
         else
         {

@@ -1,0 +1,143 @@
+using System.Diagnostics;
+using WebChamThi.API.Models;
+
+namespace WebChamThi.API.Services.Grading;
+
+public class DockerCodeRunner
+{
+    public async Task<CodeRunResult> RunAsync(
+        string language,
+        string sourceCode,
+        IEnumerable<TestCase> testCases,
+        CancellationToken ct)
+    {
+        var cases = testCases.ToList();
+        if (cases.Count == 0)
+            return new CodeRunResult(SubmissionStatus.Accepted, 0, 0, 0, null, new());
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "webchamthi", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            var lang = language.Trim().ToLowerInvariant();
+            var details = new List<TestCaseRunResult>();
+            var maxTime = 0;
+            var passed = 0;
+            var overallStatus = SubmissionStatus.Accepted;
+
+            // Ghi file source code ra thư mục tạm
+            var fileName = lang switch
+            {
+                "cpp" or "c++" => "main.cpp",
+                "python" or "py" => "main.py",
+                _ => throw new NotSupportedException($"Ngôn ngữ '{language}' chưa được hỗ trợ.")
+            };
+            await File.WriteAllTextAsync(Path.Combine(tempDir, fileName), sourceCode, ct);
+
+            // Compile nếu là C++
+            if (lang is "cpp" or "c++")
+            {
+                var compile = await ExecDockerAsync(
+                    tempDir, 256, 15000, "sandbox-cpp",
+                    "g++ -O2 -std=c++17 /sandbox/main.cpp -o /sandbox/main",
+                    stdin: null, ct);
+
+                if (compile.ExitCode != 0)
+                {
+                    var isDockerDown = compile.Stderr.Contains("dockerDesktopLinuxEngine", StringComparison.OrdinalIgnoreCase)
+                                    || compile.Stderr.Contains("Cannot connect to the Docker daemon", StringComparison.OrdinalIgnoreCase);
+                    var status = isDockerDown ? SubmissionStatus.RuntimeError : SubmissionStatus.CompileError;
+                    var msg = isDockerDown
+                        ? "Docker Desktop chưa chạy. Vui lòng mở Docker Desktop để chấm code."
+                        : compile.Stderr;
+
+                    return new CodeRunResult(
+                        status, 0, cases.Count, 0, null,
+                        new List<TestCaseRunResult> { new(0, false, status, 0, msg) });
+                }
+            }
+
+            // Chạy từng test case
+            var image = lang is "cpp" or "c++" ? "sandbox-cpp" : "sandbox-python";
+            var runCmd = lang is "cpp" or "c++" ? "/sandbox/main" : "python3 /sandbox/main.py";
+
+            foreach (var tc in cases)
+            {
+                var res = await ExecDockerAsync(tempDir, tc.MemoryLimitMb, tc.TimeLimitMs, image, runCmd, tc.Input, ct);
+                maxTime = Math.Max(maxTime, res.ElapsedMs);
+
+                if (res.TimedOut)
+                {
+                    if (overallStatus == SubmissionStatus.Accepted) overallStatus = SubmissionStatus.TimeLimitExceeded;
+                    details.Add(new TestCaseRunResult(tc.Id, false, SubmissionStatus.TimeLimitExceeded, res.ElapsedMs));
+                }
+                else if (res.ExitCode != 0)
+                {
+                    if (overallStatus == SubmissionStatus.Accepted) overallStatus = SubmissionStatus.RuntimeError;
+                    details.Add(new TestCaseRunResult(tc.Id, false, SubmissionStatus.RuntimeError, res.ElapsedMs, res.Stderr));
+                }
+                else if (Normalize(res.Stdout) == Normalize(tc.ExpectedOutput))
+                {
+                    passed++;
+                    details.Add(new TestCaseRunResult(tc.Id, true, SubmissionStatus.Accepted, res.ElapsedMs));
+                }
+                else
+                {
+                    if (overallStatus == SubmissionStatus.Accepted) overallStatus = SubmissionStatus.WrongAnswer;
+                    details.Add(new TestCaseRunResult(tc.Id, false, SubmissionStatus.WrongAnswer, res.ElapsedMs));
+                }
+            }
+
+            return new CodeRunResult(overallStatus, passed, cases.Count, maxTime, null, details);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private static async Task<(int ExitCode, string Stdout, string Stderr, int ElapsedMs, bool TimedOut)> ExecDockerAsync(
+        string hostDir, int memoryMb, int timeoutMs, string image, string cmd, string? stdin, CancellationToken ct)
+    {
+        var args = $"run --rm -i --network none --memory={memoryMb}m --cpus=0.5 -v \"{hostDir}:/sandbox\" {image} sh -c \"{cmd}\"";
+        var psi = new ProcessStartInfo("docker", args)
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+
+        using var process = Process.Start(psi)!;
+        var sw = Stopwatch.StartNew();
+
+        if (stdin is not null)
+            await process.StandardInput.WriteAsync(stdin);
+        process.StandardInput.Close();
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(timeoutMs);
+
+        try
+        {
+            var stdoutTask = process.StandardOutput.ReadToEndAsync(cts.Token);
+            var stderrTask = process.StandardError.ReadToEndAsync(cts.Token);
+            await process.WaitForExitAsync(cts.Token);
+            sw.Stop();
+            return (process.ExitCode, await stdoutTask, await stderrTask, (int)sw.ElapsedMilliseconds, false);
+        }
+        catch (OperationCanceledException)
+        {
+            try { process.Kill(entireProcessTree: true); } catch { }
+            sw.Stop();
+            return (-1, "", "Time Limit Exceeded", (int)sw.ElapsedMilliseconds, true);
+        }
+    }
+
+    private static string Normalize(string text)
+        => string.Join("\n", text.Replace("\r\n", "\n").Split('\n').Select(l => l.TrimEnd())).Trim();
+}
+

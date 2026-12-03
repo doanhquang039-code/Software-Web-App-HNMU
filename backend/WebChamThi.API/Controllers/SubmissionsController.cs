@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using WebChamThi.API.Data;
@@ -7,6 +8,7 @@ using WebChamThi.API.Services;
 namespace WebChamThi.API.Controllers;
 
 [ApiController]
+[Authorize]
 [Route("api/[controller]")]
 public class SubmissionsController : ControllerBase
 {

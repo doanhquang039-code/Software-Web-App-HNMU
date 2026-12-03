@@ -1,7 +1,11 @@
+using System.Text;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
 using WebChamThi.API.Data;
 using WebChamThi.API.Hubs;
 using WebChamThi.API.Services;
+using WebChamThi.API.Services.Grading;
 using WebChamThi.API.Workers;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -13,7 +17,66 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 builder.Services.AddControllers();
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<SubmissionQueue>();
+builder.Services.AddSingleton<JwtTokenService>();
+builder.Services.AddSingleton<SqlGraderService>();
+builder.Services.AddSingleton<DockerCodeRunner>();
 builder.Services.AddHostedService<SubmissionWorker>();
+
+builder.Services.AddAuthentication(options =>
+{
+    // Mặc định dùng JWT cho API
+    options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
+    options.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
+    // Cookie dùng cho OAuth callback (sign-in tạm thời)
+    options.DefaultSignInScheme = "ExternalCookies";
+})
+.AddCookie("ExternalCookies", options =>
+{
+    options.Cookie.Name = "WebChamThi.External";
+    options.Cookie.HttpOnly = true;
+    options.ExpireTimeSpan = TimeSpan.FromMinutes(10);
+})
+.AddJwtBearer(options =>
+{
+    options.TokenValidationParameters = new TokenValidationParameters
+    {
+        ValidateIssuer = true,
+        ValidateAudience = true,
+        ValidateLifetime = true,
+        ValidateIssuerSigningKey = true,
+        ValidIssuer = builder.Configuration["Jwt:Issuer"],
+        ValidAudience = builder.Configuration["Jwt:Audience"],
+        IssuerSigningKey = new SymmetricSecurityKey(
+            Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Key"]!))
+    };
+    // Cho phép SignalR truyền token qua query string
+    options.Events = new JwtBearerEvents
+    {
+        OnMessageReceived = ctx =>
+        {
+            var path = ctx.HttpContext.Request.Path;
+            var token = ctx.Request.Query["access_token"];
+            if (!string.IsNullOrEmpty(token) && path.StartsWithSegments("/hubs"))
+                ctx.Token = token;
+            return Task.CompletedTask;
+        }
+    };
+})
+.AddGoogle(options =>
+{
+    options.ClientId = builder.Configuration["Authentication:Google:ClientId"]!;
+    options.ClientSecret = builder.Configuration["Authentication:Google:ClientSecret"]!;
+    options.CallbackPath = "/signin-google";
+    options.SignInScheme = "ExternalCookies";
+})
+.AddMicrosoftAccount(options =>
+{
+    options.ClientId = builder.Configuration["Authentication:Microsoft:ClientId"]!;
+    options.ClientSecret = builder.Configuration["Authentication:Microsoft:ClientSecret"]!;
+    options.CallbackPath = "/signin-microsoft";
+    options.SignInScheme = "ExternalCookies";
+});
+builder.Services.AddAuthorization();
 
 builder.Services.AddCors(options =>
 {
@@ -36,31 +99,24 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseCors("Frontend");
+app.UseAuthentication();
+app.UseAuthorization();
+
+// Serve React SPA (wwwroot) — dùng khi build production
+app.UseDefaultFiles();
+app.UseStaticFiles();
+
 app.MapControllers();
 app.MapHub<GradingHub>("/hubs/grading");
 
-var summaries = new[]
-{
-    "Freezing", "Bracing", "Chilly", "Cool", "Mild", "Warm", "Balmy", "Hot", "Sweltering", "Scorching"
-};
+// SPA fallback: trả index.html cho mọi route không khớp API
+app.MapFallbackToFile("index.html");
 
-app.MapGet("/weatherforecast", () =>
+// Tự động tạo tài khoản, môn học, lớp học và ngân hàng câu hỏi mẫu nếu DB trống
+using (var scope = app.Services.CreateScope())
 {
-    var forecast =  Enumerable.Range(1, 5).Select(index =>
-        new WeatherForecast
-        (
-            DateOnly.FromDateTime(DateTime.Now.AddDays(index)),
-            Random.Shared.Next(-20, 55),
-            summaries[Random.Shared.Next(summaries.Length)]
-        ))
-        .ToArray();
-    return forecast;
-})
-.WithName("GetWeatherForecast");
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    await DbSeeder.SeedAsync(db);
+}
 
 app.Run();
-
-record WeatherForecast(DateOnly Date, int TemperatureC, string? Summary)
-{
-    public int TemperatureF => 32 + (int)(TemperatureC / 0.5556);
-}

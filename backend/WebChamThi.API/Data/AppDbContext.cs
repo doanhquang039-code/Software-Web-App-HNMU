@@ -8,7 +8,12 @@ public class AppDbContext : DbContext
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
 
     public DbSet<User> Users => Set<User>();
+    public DbSet<Subject> Subjects => Set<Subject>();
+    public DbSet<Classroom> Classrooms => Set<Classroom>();
+    public DbSet<ClassroomStudent> ClassroomStudents => Set<ClassroomStudent>();
     public DbSet<Exam> Exams => Set<Exam>();
+    public DbSet<ExamVariant> ExamVariants => Set<ExamVariant>();
+    public DbSet<ExamVariantQuestion> ExamVariantQuestions => Set<ExamVariantQuestion>();
     public DbSet<Question> Questions => Set<Question>();
     public DbSet<TestCase> TestCases => Set<TestCase>();
     public DbSet<Submission> Submissions => Set<Submission>();
@@ -27,12 +32,75 @@ public class AppDbContext : DbContext
             entity.Property(u => u.Role).HasConversion<string>().HasMaxLength(30);
         });
 
+        modelBuilder.Entity<Subject>(entity =>
+        {
+            entity.HasIndex(s => s.Code).IsUnique();
+            entity.Property(s => s.Code).HasMaxLength(20);
+            entity.Property(s => s.Name).HasMaxLength(150);
+        });
+
+        modelBuilder.Entity<Classroom>(entity =>
+        {
+            entity.HasIndex(c => c.Code).IsUnique();
+            entity.HasIndex(c => c.JoinCode).IsUnique();
+            entity.Property(c => c.Code).HasMaxLength(30);
+            entity.Property(c => c.JoinCode).HasMaxLength(12);
+            entity.Property(c => c.Name).HasMaxLength(200);
+            entity.HasOne(c => c.Teacher)
+                  .WithMany()
+                  .HasForeignKey(c => c.TeacherId)
+                  .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ClassroomStudent>(entity =>
+        {
+            entity.HasKey(cs => new { cs.ClassroomId, cs.StudentId });
+            entity.HasOne(cs => cs.Classroom)
+                  .WithMany(c => c.Students)
+                  .HasForeignKey(cs => cs.ClassroomId)
+                  .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(cs => cs.Student)
+                  .WithMany()
+                  .HasForeignKey(cs => cs.StudentId)
+                  .OnDelete(DeleteBehavior.Restrict);
+        });
+
         modelBuilder.Entity<Exam>(entity =>
         {
             entity.Property(e => e.Title).HasMaxLength(250);
+            entity.HasOne(e => e.Subject)
+                  .WithMany(s => s.Exams)
+                  .HasForeignKey(e => e.SubjectId)
+                  .OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne(e => e.Classroom)
+                  .WithMany(c => c.Exams)
+                  .HasForeignKey(e => e.ClassroomId)
+                  .OnDelete(DeleteBehavior.SetNull);
             entity.HasOne(e => e.CreatedBy)
                   .WithMany(u => u.CreatedExams)
                   .HasForeignKey(e => e.CreatedById)
+                  .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ExamVariant>(entity =>
+        {
+            entity.Property(v => v.VariantCode).HasMaxLength(20);
+            entity.HasOne(v => v.Exam)
+                  .WithMany(e => e.Variants)
+                  .HasForeignKey(v => v.ExamId)
+                  .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ExamVariantQuestion>(entity =>
+        {
+            entity.HasKey(vq => new { vq.ExamVariantId, vq.QuestionId });
+            entity.HasOne(vq => vq.ExamVariant)
+                  .WithMany(v => v.VariantQuestions)
+                  .HasForeignKey(vq => vq.ExamVariantId)
+                  .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(vq => vq.Question)
+                  .WithMany(q => q.VariantQuestions)
+                  .HasForeignKey(vq => vq.QuestionId)
                   .OnDelete(DeleteBehavior.Restrict);
         });
 
@@ -40,11 +108,17 @@ public class AppDbContext : DbContext
         {
             entity.Property(q => q.Title).HasMaxLength(250);
             entity.Property(q => q.Type).HasConversion<string>().HasMaxLength(30);
+            entity.Property(q => q.Difficulty).HasConversion<string>().HasMaxLength(20);
+            entity.Property(q => q.Tags).HasMaxLength(250);
             entity.Property(q => q.MaxScore).HasPrecision(5, 2);
             entity.HasOne(q => q.Exam)
                   .WithMany(e => e.Questions)
                   .HasForeignKey(q => q.ExamId)
-                  .OnDelete(DeleteBehavior.Cascade);
+                  .OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne(q => q.Subject)
+                  .WithMany()
+                  .HasForeignKey(q => q.SubjectId)
+                  .OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<TestCase>(entity =>

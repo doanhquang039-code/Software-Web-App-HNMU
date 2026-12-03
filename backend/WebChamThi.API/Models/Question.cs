@@ -3,23 +3,41 @@ namespace WebChamThi.API.Models;
 public enum QuestionType
 {
     Code = 0,
-    Essay = 1
+    Essay = 1,
+    MultipleChoice = 2
+}
+
+public enum QuestionDifficulty
+{
+    Easy = 0,
+    Medium = 1,
+    Hard = 2
 }
 
 public class Question
 {
     public int Id { get; set; }
-    public int ExamId { get; set; }
+    public int? ExamId { get; set; }
+    public int? SubjectId { get; set; }
     public string Title { get; set; } = string.Empty;
     public string Content { get; set; } = string.Empty;
     public QuestionType Type { get; set; }
+    public QuestionDifficulty Difficulty { get; set; } = QuestionDifficulty.Easy;
+    public string? Tags { get; set; }
+    public bool IsInBank { get; set; } = true;
     public decimal MaxScore { get; set; } = 10m;
 
     // Lưu Rubric chấm tự luận dạng JSON (tiêu chí + thang điểm)
     public string? RubricJson { get; set; }
 
-    public Exam Exam { get; set; } = null!;
+    // Dành cho câu hỏi Trắc nghiệm (MultipleChoice)
+    public string? OptionsJson { get; set; }
+    public string? CorrectOption { get; set; }
+
+    public Exam? Exam { get; set; }
+    public Subject? Subject { get; set; }
     public ICollection<TestCase> TestCases { get; set; } = new List<TestCase>();
     public ICollection<Submission> Submissions { get; set; } = new List<Submission>();
+    public ICollection<ExamVariantQuestion> VariantQuestions { get; set; } = new List<ExamVariantQuestion>();
 }
 
