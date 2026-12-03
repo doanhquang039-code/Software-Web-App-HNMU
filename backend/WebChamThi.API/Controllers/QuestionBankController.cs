@@ -102,6 +102,8 @@ public class QuestionBankController : ControllerBase
                 q.Id, q.Title, q.Content,
                 Difficulty = q.Difficulty.ToString(),
                 q.Tags, q.MaxScore,
+                SubjectCode = q.Subject != null ? q.Subject.Code : null,
+                SubjectName = q.Subject != null ? q.Subject.Name : null,
                 SampleTestCases = q.TestCases
                     .Where(t => !t.IsHidden)
                     .Select(t => new { t.Id, t.Input, t.ExpectedOutput })

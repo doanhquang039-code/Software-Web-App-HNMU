@@ -14,10 +14,18 @@ public class Classroom
     public ICollection<Exam> Exams { get; set; } = new List<Exam>();
 }
 
+public enum EnrollmentStatus
+{
+    Pending = 0,
+    Approved = 1,
+    Rejected = 2
+}
+
 public class ClassroomStudent
 {
     public int ClassroomId { get; set; }
     public int StudentId { get; set; }
+    public EnrollmentStatus Status { get; set; } = EnrollmentStatus.Pending;
     public DateTime JoinedAt { get; set; } = DateTime.UtcNow;
 
     public Classroom Classroom { get; set; } = null!;

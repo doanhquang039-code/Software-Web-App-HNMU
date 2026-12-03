@@ -1,15 +1,22 @@
 using System.Diagnostics;
 using WebChamThi.API.Models;
+using WebChamThi.API.Services.Storage;
 
 namespace WebChamThi.API.Services.Grading;
 
 public class DockerCodeRunner
 {
+    private readonly TestCaseStorageService _storage;
+
+    public DockerCodeRunner(TestCaseStorageService storage) => _storage = storage;
+
     public async Task<CodeRunResult> RunAsync(
         string language,
         string sourceCode,
         IEnumerable<TestCase> testCases,
-        CancellationToken ct)
+        OutputCompareMode compareMode = OutputCompareMode.IgnoreTrailingWhitespace,
+        double floatEpsilon = 1e-6,
+        CancellationToken ct = default)
     {
         var cases = testCases.ToList();
         if (cases.Count == 0)
@@ -26,7 +33,6 @@ public class DockerCodeRunner
             var passed = 0;
             var overallStatus = SubmissionStatus.Accepted;
 
-            // Ghi file source code ra thư mục tạm
             var fileName = lang switch
             {
                 "cpp" or "c++" => "main.cpp",
@@ -35,7 +41,6 @@ public class DockerCodeRunner
             };
             await File.WriteAllTextAsync(Path.Combine(tempDir, fileName), sourceCode, ct);
 
-            // Compile nếu là C++
             if (lang is "cpp" or "c++")
             {
                 var compile = await ExecDockerAsync(
@@ -58,26 +63,34 @@ public class DockerCodeRunner
                 }
             }
 
-            // Chạy từng test case
             var image = lang is "cpp" or "c++" ? "sandbox-cpp" : "sandbox-python";
             var runCmd = lang is "cpp" or "c++" ? "/sandbox/main" : "python3 /sandbox/main.py";
 
             foreach (var tc in cases)
             {
-                var res = await ExecDockerAsync(tempDir, tc.MemoryLimitMb, tc.TimeLimitMs, image, runCmd, tc.Input, ct);
+                var input = await _storage.ReadInputAsync(tc, ct);
+                var expected = await _storage.ReadExpectedOutputAsync(tc, ct);
+
+                var res = await ExecDockerAsync(tempDir, tc.MemoryLimitMb, tc.TimeLimitMs, image, runCmd, input, ct);
                 maxTime = Math.Max(maxTime, res.ElapsedMs);
 
                 if (res.TimedOut)
                 {
                     if (overallStatus == SubmissionStatus.Accepted) overallStatus = SubmissionStatus.TimeLimitExceeded;
-                    details.Add(new TestCaseRunResult(tc.Id, false, SubmissionStatus.TimeLimitExceeded, res.ElapsedMs));
+                    details.Add(new TestCaseRunResult(tc.Id, false, SubmissionStatus.TimeLimitExceeded, res.ElapsedMs, "Vượt quá thời gian cho phép"));
+                }
+                else if (res.ExitCode == 137)
+                {
+                    // Docker OOM Killer gửi SIGKILL (exit code 137)
+                    if (overallStatus == SubmissionStatus.Accepted) overallStatus = SubmissionStatus.MemoryLimitExceeded;
+                    details.Add(new TestCaseRunResult(tc.Id, false, SubmissionStatus.MemoryLimitExceeded, res.ElapsedMs, "Vượt quá bộ nhớ cho phép"));
                 }
                 else if (res.ExitCode != 0)
                 {
                     if (overallStatus == SubmissionStatus.Accepted) overallStatus = SubmissionStatus.RuntimeError;
                     details.Add(new TestCaseRunResult(tc.Id, false, SubmissionStatus.RuntimeError, res.ElapsedMs, res.Stderr));
                 }
-                else if (Normalize(res.Stdout) == Normalize(tc.ExpectedOutput))
+                else if (OutputComparer.AreEqual(res.Stdout, expected, compareMode, floatEpsilon))
                 {
                     passed++;
                     details.Add(new TestCaseRunResult(tc.Id, true, SubmissionStatus.Accepted, res.ElapsedMs));
@@ -101,7 +114,7 @@ public class DockerCodeRunner
     private static async Task<(int ExitCode, string Stdout, string Stderr, int ElapsedMs, bool TimedOut)> ExecDockerAsync(
         string hostDir, int memoryMb, int timeoutMs, string image, string cmd, string? stdin, CancellationToken ct)
     {
-        var args = $"run --rm -i --network none --memory={memoryMb}m --cpus=0.5 -v \"{hostDir}:/sandbox\" {image} sh -c \"{cmd}\"";
+        var args = $"run --rm -i --network none --pids-limit 64 --memory={memoryMb}m --memory-swap={memoryMb}m --cpus=0.5 -v \"{hostDir}:/sandbox\" {image} sh -c \"{cmd}\"";
         var psi = new ProcessStartInfo("docker", args)
         {
             RedirectStandardInput = true,
@@ -136,8 +149,4 @@ public class DockerCodeRunner
             return (-1, "", "Time Limit Exceeded", (int)sw.ElapsedMilliseconds, true);
         }
     }
-
-    private static string Normalize(string text)
-        => string.Join("\n", text.Replace("\r\n", "\n").Split('\n').Select(l => l.TrimEnd())).Trim();
 }
-

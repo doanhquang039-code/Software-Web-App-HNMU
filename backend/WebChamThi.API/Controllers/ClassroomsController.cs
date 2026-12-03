@@ -55,7 +55,8 @@ public class ClassroomsController : ControllerBase
                 .Select(c => new
                 {
                     c.Id, c.Code, c.Name, c.JoinCode,
-                    StudentCount = c.Students.Count,
+                    StudentCount = c.Students.Count(s => s.Status == EnrollmentStatus.Approved),
+                    PendingCount = c.Students.Count(s => s.Status == EnrollmentStatus.Pending),
                     ExamCount = c.Exams.Count
                 })
                 .ToListAsync(ct);
@@ -70,6 +71,7 @@ public class ClassroomsController : ControllerBase
                 cs.Classroom.Code,
                 cs.Classroom.Name,
                 TeacherName = cs.Classroom.Teacher.FullName,
+                Status = cs.Status.ToString(),
                 cs.JoinedAt
             })
             .ToListAsync(ct);
@@ -82,12 +84,14 @@ public class ClassroomsController : ControllerBase
     {
         var students = await _db.ClassroomStudents.AsNoTracking()
             .Where(cs => cs.ClassroomId == id)
+            .OrderBy(cs => cs.Status)
             .Select(cs => new
             {
                 cs.Student.Id,
                 cs.Student.Username,
                 cs.Student.FullName,
                 cs.Student.Email,
+                Status = cs.Status.ToString(),
                 cs.JoinedAt
             })
             .ToListAsync(ct);
@@ -102,13 +106,102 @@ public class ClassroomsController : ControllerBase
         if (classroom is null) return NotFound("Mã tham gia lớp không hợp lệ.");
 
         var uid = CurrentUserId;
-        var exists = await _db.ClassroomStudents.AnyAsync(cs => cs.ClassroomId == classroom.Id && cs.StudentId == uid, ct);
-        if (exists) return Conflict("Bạn đã ở trong lớp này.");
+        var existing = await _db.ClassroomStudents
+            .FirstOrDefaultAsync(cs => cs.ClassroomId == classroom.Id && cs.StudentId == uid, ct);
 
-        _db.ClassroomStudents.Add(new ClassroomStudent { ClassroomId = classroom.Id, StudentId = uid });
+        if (existing is not null)
+        {
+            return Conflict(existing.Status == EnrollmentStatus.Pending
+                ? "Bạn đã gửi yêu cầu, đang chờ giảng viên duyệt."
+                : "Bạn đã ở trong lớp này.");
+        }
+
+        _db.ClassroomStudents.Add(new ClassroomStudent
+        {
+            ClassroomId = classroom.Id,
+            StudentId = uid,
+            Status = EnrollmentStatus.Pending
+        });
         await _db.SaveChangesAsync(ct);
 
-        return Ok(new { classroom.Id, classroom.Code, classroom.Name });
+        return Ok(new { classroom.Id, classroom.Code, classroom.Name, Status = "Pending" });
+    }
+
+    [HttpPost("{id:int}/students/{studentId:int}/approve")]
+    [Authorize(Roles = "Teacher,Admin")]
+    public async Task<IActionResult> ApproveStudent(int id, int studentId, CancellationToken ct)
+    {
+        var enrollment = await _db.ClassroomStudents
+            .FirstOrDefaultAsync(cs => cs.ClassroomId == id && cs.StudentId == studentId, ct);
+        if (enrollment is null) return NotFound();
+
+        enrollment.Status = EnrollmentStatus.Approved;
+        await _db.SaveChangesAsync(ct);
+        return Ok(new { Status = "Approved" });
+    }
+
+    [HttpPost("{id:int}/students/{studentId:int}/reject")]
+    [Authorize(Roles = "Teacher,Admin")]
+    public async Task<IActionResult> RejectStudent(int id, int studentId, CancellationToken ct)
+    {
+        var enrollment = await _db.ClassroomStudents
+            .FirstOrDefaultAsync(cs => cs.ClassroomId == id && cs.StudentId == studentId, ct);
+        if (enrollment is null) return NotFound();
+
+        enrollment.Status = EnrollmentStatus.Rejected;
+        await _db.SaveChangesAsync(ct);
+        return Ok(new { Status = "Rejected" });
+    }
+
+    public record ImportStudentsRequest(List<string> Identifiers); // Danh sách username hoặc email
+
+    [HttpPost("{id:int}/import-students")]
+    [Authorize(Roles = "Teacher,Admin")]
+    public async Task<IActionResult> ImportStudents(int id, [FromBody] ImportStudentsRequest req, CancellationToken ct)
+    {
+        if (!await _db.Classrooms.AnyAsync(c => c.Id == id, ct))
+            return NotFound("Lớp học không tồn tại.");
+
+        var normalized = req.Identifiers
+            .Select(x => x.Trim().ToLower())
+            .Where(x => !string.IsNullOrEmpty(x))
+            .Distinct()
+            .ToList();
+
+        var users = await _db.Users
+            .Where(u => normalized.Contains(u.Username.ToLower()) || normalized.Contains(u.Email.ToLower()))
+            .ToListAsync(ct);
+
+        var existingIds = (await _db.ClassroomStudents
+            .Where(cs => cs.ClassroomId == id)
+            .Select(cs => cs.StudentId)
+            .ToListAsync(ct))
+            .ToHashSet();
+
+        var added = 0;
+        foreach (var u in users)
+        {
+            if (existingIds.Contains(u.Id)) continue;
+            _db.ClassroomStudents.Add(new ClassroomStudent
+            {
+                ClassroomId = id,
+                StudentId = u.Id,
+                Status = EnrollmentStatus.Approved
+            });
+            added++;
+        }
+
+        _db.AuditLogs.Add(new AuditLog
+        {
+            ActorUserId = CurrentUserId,
+            Action = "ImportStudents",
+            TargetEntity = "Classroom",
+            TargetId = id,
+            Details = $"Imported {added} students"
+        });
+
+        await _db.SaveChangesAsync(ct);
+        return Ok(new { AddedCount = added, MatchedUsers = users.Count });
     }
 }
 

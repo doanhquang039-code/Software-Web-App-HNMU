@@ -16,11 +16,26 @@ public class ExamsController : ControllerBase
     public ExamsController(AppDbContext db) => _db = db;
 
     [HttpGet]
-    public async Task<IActionResult> GetAll([FromQuery] int? subjectId, CancellationToken ct)
+    public async Task<IActionResult> GetAll([FromQuery] int? subjectId, [FromQuery] int? classroomId, CancellationToken ct)
     {
+        var uid = int.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
+        var role = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
+
         var query = _db.Exams.AsNoTracking();
         if (subjectId.HasValue)
             query = query.Where(e => e.SubjectId == subjectId.Value);
+        if (classroomId.HasValue)
+            query = query.Where(e => e.ClassroomId == classroomId.Value);
+
+        // Sinh viên chỉ thấy đề chung hoặc đề của lớp mình đã được giảng viên duyệt (Approved)
+        if (role == "Student")
+        {
+            var approvedClassIds = _db.ClassroomStudents
+                .Where(cs => cs.StudentId == uid && cs.Status == EnrollmentStatus.Approved)
+                .Select(cs => cs.ClassroomId);
+
+            query = query.Where(e => e.ClassroomId == null || approvedClassIds.Contains(e.ClassroomId.Value));
+        }
 
         var exams = await query
             .Select(e => new
@@ -31,7 +46,10 @@ public class ExamsController : ControllerBase
                 e.StartTime,
                 e.EndTime,
                 e.DurationMinutes,
-                SubjectName = e.Subject != null ? e.Subject.Name : null
+                e.SubjectId,
+                SubjectName = e.Subject != null ? e.Subject.Name : null,
+                e.ClassroomId,
+                ClassroomName = e.Classroom != null ? $"{e.Classroom.Code} - {e.Classroom.Name}" : null
             })
             .ToListAsync(ct);
 
@@ -143,6 +161,7 @@ public class ExamsController : ControllerBase
                 e.Id,
                 e.Title,
                 e.DurationMinutes,
+                e.IsPractice,
                 Variants = e.Variants.OrderBy(v => v.Id).Select(v => new
                 {
                     v.VariantCode,
@@ -186,6 +205,7 @@ public class ExamsController : ControllerBase
                 exam.Id,
                 exam.Title,
                 exam.DurationMinutes,
+                exam.IsPractice,
                 assigned.VariantCode,
                 assigned.Questions
             });
@@ -196,6 +216,7 @@ public class ExamsController : ControllerBase
             exam.Id,
             exam.Title,
             exam.DurationMinutes,
+            exam.IsPractice,
             VariantCode = (string?)null,
             exam.Questions
         });

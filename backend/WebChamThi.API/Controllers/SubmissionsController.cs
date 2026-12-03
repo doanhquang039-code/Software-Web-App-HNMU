@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -31,25 +32,158 @@ public class SubmissionsController : ControllerBase
     [HttpPost]
     public async Task<IActionResult> Submit([FromBody] CreateSubmissionRequest req, CancellationToken ct)
     {
-        var questionExists = await _db.Questions.AnyAsync(q => q.Id == req.QuestionId, ct);
-        if (!questionExists) return NotFound("Không tìm thấy câu hỏi.");
+        var question = await _db.Questions.AsNoTracking().FirstOrDefaultAsync(q => q.Id == req.QuestionId, ct);
+        if (question is null) return NotFound("Không tìm thấy câu hỏi.");
+
+        var studentIdClaim = User?.FindFirstValue(ClaimTypes.NameIdentifier);
+        var studentId = int.TryParse(studentIdClaim, out var uid) ? uid : req.StudentId;
+        var now = DateTime.UtcNow;
+
+        // 1. Kiểm tra hạn nộp theo giờ Server
+        if (question.DueAt.HasValue && now > question.DueAt.Value)
+            return BadRequest("Đã quá hạn nộp bài.");
+
+        // 2. Kiểm tra ngôn ngữ cho phép (với bài Code)
+        if (question.Type == QuestionType.Code && !string.IsNullOrWhiteSpace(req.Language))
+        {
+            var allowed = question.AllowedLanguages.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (allowed.Length > 0 && !allowed.Contains(req.Language.Trim(), StringComparer.OrdinalIgnoreCase))
+                return BadRequest($"Ngôn ngữ '{req.Language}' không được phép cho bài này.");
+        }
+
+        // 3. Kiểm tra Rate Limit (tối thiểu 5 giây giữa 2 lần nộp)
+        var lastSubmitted = await _db.Submissions.AsNoTracking()
+            .Where(s => s.StudentId == studentId && s.QuestionId == req.QuestionId)
+            .OrderByDescending(s => s.SubmittedAt)
+            .Select(s => (DateTime?)s.SubmittedAt)
+            .FirstOrDefaultAsync(ct);
+
+        if (lastSubmitted.HasValue && (now - lastSubmitted.Value).TotalSeconds < 5)
+            return StatusCode(429, "Bạn nộp quá nhanh. Vui lòng đợi 5 giây trước khi nộp lại.");
+
+        // 4. Kiểm tra số lần nộp tối đa
+        if (question.MaxSubmissions.HasValue)
+        {
+            var count = await _db.Submissions.CountAsync(s => s.StudentId == studentId && s.QuestionId == req.QuestionId, ct);
+            if (count >= question.MaxSubmissions.Value)
+                return BadRequest($"Bạn đã đạt giới hạn tối đa {question.MaxSubmissions.Value} lần nộp.");
+        }
 
         var submission = new Submission
         {
             QuestionId = req.QuestionId,
-            StudentId = req.StudentId,
+            StudentId = studentId,
             Language = req.Language,
             SourceCode = req.SourceCode,
             EssayAnswer = req.EssayAnswer,
-            Status = SubmissionStatus.Pending
+            Status = SubmissionStatus.Pending,
+            TestVersionUsed = question.TestVersion,
+            SubmittedAt = now
         };
 
         _db.Submissions.Add(submission);
         await _db.SaveChangesAsync(ct);
 
-        await _queue.EnqueueAsync(submission.Id, ct);
+        var queuePos = await _queue.EnqueueAsync(submission.Id, ct);
+        submission.QueuePosition = queuePos;
+        await _db.SaveChangesAsync(ct);
 
-        return Accepted(new { submission.Id, Status = submission.Status.ToString() });
+        return Accepted(new { submission.Id, Status = submission.Status.ToString(), QueuePosition = queuePos });
+    }
+
+    public record UploadSubmissionRequest(int QuestionId, string? Language, IFormFile File);
+
+    [HttpPost("upload")]
+    [RequestSizeLimit(1L * 1024 * 1024 * 1024)]
+    [RequestFormLimits(MultipartBodyLengthLimit = 1L * 1024 * 1024 * 1024)]
+    public async Task<IActionResult> UploadFile([FromForm] UploadSubmissionRequest req, CancellationToken ct)
+    {
+        const long maxBytes = 1L * 1024 * 1024 * 1024; // 1GB
+        if (req.File is null || req.File.Length == 0)
+            return BadRequest("Vui lòng chọn file hợp lệ.");
+        if (req.File.Length > maxBytes)
+            return BadRequest("Dung lượng file vượt quá giới hạn 1GB.");
+
+        var ext = Path.GetExtension(req.File.FileName).ToLowerInvariant();
+        var inferredLang = ext switch
+        {
+            ".cpp" or ".cc" or ".cxx" => "cpp",
+            ".py" => "python",
+            ".sql" => "sql",
+            ".java" => "java",
+            ".js" => "javascript",
+            ".txt" => req.Language,
+            _ => null
+        };
+
+        var lang = !string.IsNullOrWhiteSpace(req.Language) ? req.Language : inferredLang;
+        if (string.IsNullOrWhiteSpace(lang))
+            return BadRequest("Định dạng file không được hỗ trợ (chấp nhận .cpp, .py, .sql, .java, .js, .txt).");
+
+        using var reader = new StreamReader(req.File.OpenReadStream());
+        var sourceCode = await reader.ReadToEndAsync(ct);
+
+        return await Submit(
+            new CreateSubmissionRequest(req.QuestionId, 0, lang, sourceCode, null),
+            ct);
+    }
+
+    // Xem chi tiết từng test case (luôn ẩn Input/Output của Hidden test case với sinh viên)
+    [HttpGet("{id:int}/details")]
+    public async Task<IActionResult> GetDetails(int id, CancellationToken ct)
+    {
+        var role = User?.FindFirstValue(ClaimTypes.Role);
+        var isTeacher = role is "Teacher" or "Admin";
+
+        var sub = await _db.Submissions.AsNoTracking()
+            .Where(s => s.Id == id)
+            .Select(s => new
+            {
+                s.Id,
+                s.QuestionId,
+                s.Status,
+                s.Score,
+                s.ExecutionTimeMs,
+                s.TestVersionUsed,
+                Results = s.Results.Select(r => new
+                {
+                    r.TestCaseId,
+                    Status = r.Status.ToString(),
+                    r.ExecutionTimeMs,
+                    r.TestCase.IsHidden,
+                    Input = (!r.TestCase.IsHidden || isTeacher) ? r.TestCase.Input : "[Hidden]",
+                    ExpectedOutput = (!r.TestCase.IsHidden || isTeacher) ? r.TestCase.ExpectedOutput : "[Hidden]",
+                    ErrorMessage = (!r.TestCase.IsHidden || isTeacher) ? r.ErrorMessage : null
+                })
+            })
+            .FirstOrDefaultAsync(ct);
+
+        return sub is null ? NotFound() : Ok(sub);
+    }
+
+    [HttpGet("my")]
+    public async Task<IActionResult> GetMySubmissions(CancellationToken ct)
+    {
+        var uid = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        var list = await _db.Submissions.AsNoTracking()
+            .Where(s => s.StudentId == uid)
+            .OrderByDescending(s => s.SubmittedAt)
+            .Take(50)
+            .Select(s => new
+            {
+                s.Id,
+                s.QuestionId,
+                QuestionTitle = s.Question.Title,
+                s.Language,
+                s.SourceCode,
+                Status = s.Status.ToString(),
+                s.Score,
+                s.ExecutionTimeMs,
+                s.SubmittedAt
+            })
+            .ToListAsync(ct);
+
+        return Ok(list);
     }
 
     [HttpGet("{id:int}")]

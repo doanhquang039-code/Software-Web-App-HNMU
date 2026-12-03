@@ -33,9 +33,12 @@ public class Submission
 
     public SubmissionStatus Status { get; set; } = SubmissionStatus.Pending;
     public decimal? Score { get; set; }
+    public int TestVersionUsed { get; set; } = 1;
+    public int? QueuePosition { get; set; }
     public DateTime SubmittedAt { get; set; } = DateTime.UtcNow;
 
     public Question Question { get; set; } = null!;
     public User Student { get; set; } = null!;
+    public ICollection<SubmissionResult> Results { get; set; } = new List<SubmissionResult>();
 }
 

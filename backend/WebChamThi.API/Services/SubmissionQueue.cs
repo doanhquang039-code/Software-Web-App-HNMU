@@ -5,11 +5,22 @@ namespace WebChamThi.API.Services;
 public class SubmissionQueue
 {
     private readonly Channel<int> _queue = Channel.CreateUnbounded<int>();
+    private int _pendingCount;
 
-    public ValueTask EnqueueAsync(int submissionId, CancellationToken cancellationToken = default)
-        => _queue.Writer.WriteAsync(submissionId, cancellationToken);
+    public async ValueTask<int> EnqueueAsync(int submissionId, CancellationToken cancellationToken = default)
+    {
+        var pos = Interlocked.Increment(ref _pendingCount);
+        await _queue.Writer.WriteAsync(submissionId, cancellationToken);
+        return pos;
+    }
 
-    public IAsyncEnumerable<int> DequeueAllAsync(CancellationToken cancellationToken)
-        => _queue.Reader.ReadAllAsync(cancellationToken);
+    public async IAsyncEnumerable<int> DequeueAllAsync(
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await foreach (var id in _queue.Reader.ReadAllAsync(cancellationToken))
+        {
+            Interlocked.Decrement(ref _pendingCount);
+            yield return id;
+        }
+    }
 }
-

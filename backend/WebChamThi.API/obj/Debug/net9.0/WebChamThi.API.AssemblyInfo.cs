@@ -14,7 +14,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("WebChamThi.API")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+e483e66e9e53282b5eca3778674b231f2b868e0f")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+891419dcbf360f88d898d14b657d3d3229e400e9")]
 [assembly: System.Reflection.AssemblyProductAttribute("WebChamThi.API")]
 [assembly: System.Reflection.AssemblyTitleAttribute("WebChamThi.API")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

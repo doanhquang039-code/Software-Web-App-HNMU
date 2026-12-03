@@ -17,6 +17,8 @@ public class AppDbContext : DbContext
     public DbSet<Question> Questions => Set<Question>();
     public DbSet<TestCase> TestCases => Set<TestCase>();
     public DbSet<Submission> Submissions => Set<Submission>();
+    public DbSet<SubmissionResult> SubmissionResults => Set<SubmissionResult>();
+    public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -55,6 +57,7 @@ public class AppDbContext : DbContext
         modelBuilder.Entity<ClassroomStudent>(entity =>
         {
             entity.HasKey(cs => new { cs.ClassroomId, cs.StudentId });
+            entity.Property(cs => cs.Status).HasConversion<string>().HasMaxLength(20);
             entity.HasOne(cs => cs.Classroom)
                   .WithMany(c => c.Students)
                   .HasForeignKey(cs => cs.ClassroomId)
@@ -109,6 +112,8 @@ public class AppDbContext : DbContext
             entity.Property(q => q.Title).HasMaxLength(250);
             entity.Property(q => q.Type).HasConversion<string>().HasMaxLength(30);
             entity.Property(q => q.Difficulty).HasConversion<string>().HasMaxLength(20);
+            entity.Property(q => q.CompareMode).HasConversion<string>().HasMaxLength(35);
+            entity.Property(q => q.AllowedLanguages).HasMaxLength(100);
             entity.Property(q => q.Tags).HasMaxLength(250);
             entity.Property(q => q.MaxScore).HasPrecision(5, 2);
             entity.HasOne(q => q.Exam)
@@ -123,6 +128,9 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<TestCase>(entity =>
         {
+            entity.Property(t => t.Weight).HasPrecision(6, 2);
+            entity.Property(t => t.InputFilePath).HasMaxLength(500);
+            entity.Property(t => t.ExpectedOutputFilePath).HasMaxLength(500);
             entity.HasOne(t => t.Question)
                   .WithMany(q => q.TestCases)
                   .HasForeignKey(t => t.QuestionId)
@@ -135,6 +143,10 @@ public class AppDbContext : DbContext
             entity.Property(s => s.Status).HasConversion<string>().HasMaxLength(30);
             entity.Property(s => s.Score).HasPrecision(5, 2);
 
+            // Đánh index tối ưu cho truy vấn lịch sử, rate limit & bảng điểm
+            entity.HasIndex(s => new { s.StudentId, s.QuestionId, s.SubmittedAt });
+            entity.HasIndex(s => new { s.QuestionId, s.SubmittedAt });
+
             entity.HasOne(s => s.Question)
                   .WithMany(q => q.Submissions)
                   .HasForeignKey(s => s.QuestionId)
@@ -143,6 +155,30 @@ public class AppDbContext : DbContext
             entity.HasOne(s => s.Student)
                   .WithMany(u => u.Submissions)
                   .HasForeignKey(s => s.StudentId)
+                  .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<SubmissionResult>(entity =>
+        {
+            entity.Property(r => r.Status).HasConversion<string>().HasMaxLength(30);
+            entity.HasOne(r => r.Submission)
+                  .WithMany(s => s.Results)
+                  .HasForeignKey(r => r.SubmissionId)
+                  .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(r => r.TestCase)
+                  .WithMany()
+                  .HasForeignKey(r => r.TestCaseId)
+                  .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<AuditLog>(entity =>
+        {
+            entity.Property(a => a.Action).HasMaxLength(60);
+            entity.Property(a => a.TargetEntity).HasMaxLength(60);
+            entity.HasIndex(a => a.CreatedAt);
+            entity.HasOne(a => a.ActorUser)
+                  .WithMany()
+                  .HasForeignKey(a => a.ActorUserId)
                   .OnDelete(DeleteBehavior.Restrict);
         });
     }

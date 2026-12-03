@@ -53,7 +53,21 @@ public static class DbSeeder
 
         await db.SaveChangesAsync();
 
-        // 2. Môn học mẫu
+        // 2. Môn học mẫu (4 mảng: Cơ bản, OOP, DSA, SQL)
+        var subBasic = await db.Subjects.FirstOrDefaultAsync(s => s.Code == "CS101");
+        if (subBasic is null)
+        {
+            subBasic = new Subject { Code = "CS101", Name = "Lập trình cơ bản" };
+            db.Subjects.Add(subBasic);
+        }
+
+        var subOop = await db.Subjects.FirstOrDefaultAsync(s => s.Code == "OOP201");
+        if (subOop is null)
+        {
+            subOop = new Subject { Code = "OOP201", Name = "Lập trình hướng đối tượng (OOP)" };
+            db.Subjects.Add(subOop);
+        }
+
         var subAlgo = await db.Subjects.FirstOrDefaultAsync(s => s.Code == "IT101");
         if (subAlgo is null)
         {
@@ -193,6 +207,103 @@ public static class DbSeeder
                 await db.SaveChangesAsync();
             }
         }
+
+        // 6. Bổ sung bài tập mẫu cho đủ 4 mảng (Lập trình cơ bản, OOP, DSA, SQL) nếu chưa có
+        var extraQuestions = new List<Question>
+        {
+            new()
+            {
+                Title = "Kiểm tra năm nhuận",
+                Content = "Nhập năm nguyên dương y. In ra YES nếu y là năm nhuận (chia hết cho 400, hoặc chia hết cho 4 nhưng không chia hết cho 100), ngược lại in NO.",
+                SubjectId = subBasic.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Easy,
+                Tags = "Basic,If-Else",
+                IsInBank = true,
+                MaxScore = 10m,
+                TestCases = new List<TestCase>
+                {
+                    new() { Input = "2024", ExpectedOutput = "YES", IsHidden = false },
+                    new() { Input = "1900", ExpectedOutput = "NO", IsHidden = true },
+                    new() { Input = "2000", ExpectedOutput = "YES", IsHidden = true }
+                }
+            },
+            new()
+            {
+                Title = "OOP: Tính lương Nhân viên (Kế thừa & Đa hình)",
+                Content = "Thiết kế lớp NhanVien (hàm ảo tinhLuong()) và 2 lớp con NVVanPhong (luongCoBan + soNgay * 200), NVSanXuat (soSanPham * 50).\nInput: Dòng 1 nhập loại (1: Văn phòng, 2: Sản xuất). Nếu loại 1 nhập luongCoBan và soNgay; nếu loại 2 nhập soSanPham.\nOutput: In ra tiền lương.",
+                SubjectId = subOop.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Medium,
+                Tags = "OOP,Inheritance,Polymorphism",
+                IsInBank = true,
+                MaxScore = 10m,
+                TestCases = new List<TestCase>
+                {
+                    new() { Input = "1 5000 10", ExpectedOutput = "7000", IsHidden = false },
+                    new() { Input = "2 120", ExpectedOutput = "6000", IsHidden = true }
+                }
+            },
+            new()
+            {
+                Title = "DSA: Tìm kiếm nhị phân (Binary Search)",
+                Content = "Dòng 1 nhập n và x. Dòng 2 nhập mảng tăng dần n phần tử. In ra chỉ số (0-based) của x trong mảng, hoặc -1 nếu không tìm thấy.",
+                SubjectId = subAlgo.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Easy,
+                Tags = "DSA,Binary Search,Array",
+                IsInBank = true,
+                MaxScore = 10m,
+                TestCases = new List<TestCase>
+                {
+                    new() { Input = "5 7\n1 3 5 7 9", ExpectedOutput = "3", IsHidden = false },
+                    new() { Input = "4 6\n2 4 8 10", ExpectedOutput = "-1", IsHidden = true }
+                }
+            },
+            new()
+            {
+                Title = "DSA: Kiểm tra dấu ngoặc hợp lệ (Stack)",
+                Content = "Nhập chuỗi chỉ gồm các ký tự (), [], {}. In ra YES nếu chuỗi ngoặc đóng mở hợp lệ, ngược lại in NO.",
+                SubjectId = subAlgo.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Medium,
+                Tags = "DSA,Stack & Queue,String",
+                IsInBank = true,
+                MaxScore = 10m,
+                TestCases = new List<TestCase>
+                {
+                    new() { Input = "{[()]}", ExpectedOutput = "YES", IsHidden = false },
+                    new() { Input = "([)]", ExpectedOutput = "NO", IsHidden = true }
+                }
+            },
+            new()
+            {
+                Title = "SQL: Đếm sinh viên theo lớp (JOIN & GROUP BY)",
+                Content = "Cho bảng Classes(Id, ClassName) và Students(Id, Name, ClassId). Viết câu lệnh SQL lấy ClassName và số lượng sinh viên trong từng lớp, sắp xếp theo ClassName tăng dần.",
+                SubjectId = subSql.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Medium,
+                Tags = "SQL,JOIN,GROUP BY",
+                IsInBank = true,
+                MaxScore = 10m,
+                TestCases = new List<TestCase>
+                {
+                    new()
+                    {
+                        Input = "CREATE TABLE Classes (Id INT, ClassName TEXT); CREATE TABLE Students (Id INT, Name TEXT, ClassId INT); INSERT INTO Classes VALUES (1, 'CNTT1'), (2, 'CNTT2'); INSERT INTO Students VALUES (1,'An',1),(2,'Binh',1),(3,'Chi',2);",
+                        ExpectedOutput = "CNTT1|2\nCNTT2|1",
+                        IsHidden = false
+                    }
+                }
+            }
+        };
+
+        foreach (var eq in extraQuestions)
+        {
+            if (!await db.Questions.AnyAsync(q => q.Title == eq.Title))
+                db.Questions.Add(eq);
+        }
+        await db.SaveChangesAsync();
     }
 }
 

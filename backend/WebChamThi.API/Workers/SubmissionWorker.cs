@@ -83,20 +83,50 @@ public class SubmissionWorker : BackgroundService
             var source = submission.SourceCode ?? "";
             var result = lang == "sql"
                 ? await _sqlGrader.GradeAsync(source, submission.Question.TestCases, ct)
-                : await _dockerRunner.RunAsync(lang, source, submission.Question.TestCases, ct);
+                : await _dockerRunner.RunAsync(
+                    lang, source, submission.Question.TestCases,
+                    submission.Question.CompareMode, submission.Question.FloatEpsilon, ct);
 
             submission.Status = result.OverallStatus;
             submission.ExecutionTimeMs = result.MaxExecutionTimeMs;
             submission.MemoryUsedKb = result.MemoryUsedKb;
-            submission.Score = result.TotalCount > 0
-                ? Math.Round(submission.Question.MaxScore * result.PassedCount / result.TotalCount, 2)
+            submission.TestVersionUsed = submission.Question.TestVersion;
+
+            // Tính điểm theo trọng số TestCase.Weight
+            var totalWeight = submission.Question.TestCases.Sum(t => t.Weight);
+            var passedIds = result.Details.Where(d => d.Passed).Select(d => d.TestCaseId).ToHashSet();
+            var earnedWeight = submission.Question.TestCases
+                .Where(t => passedIds.Contains(t.Id))
+                .Sum(t => t.Weight);
+
+            submission.Score = totalWeight > 0
+                ? Math.Round(submission.Question.MaxScore * earnedWeight / totalWeight, 2)
                 : 0m;
+
             submission.AiFeedbackJson = JsonSerializer.Serialize(new
             {
                 result.PassedCount,
                 result.TotalCount,
                 Details = result.Details
             });
+
+            // Lưu kết quả từng test case (xóa kết quả cũ nếu là Rejudge)
+            var oldResults = await db.SubmissionResults
+                .Where(r => r.SubmissionId == submission.Id)
+                .ToListAsync(ct);
+            if (oldResults.Count > 0) db.SubmissionResults.RemoveRange(oldResults);
+
+            foreach (var d in result.Details.Where(x => x.TestCaseId > 0))
+            {
+                db.SubmissionResults.Add(new SubmissionResult
+                {
+                    SubmissionId = submission.Id,
+                    TestCaseId = d.TestCaseId,
+                    Status = d.Status,
+                    ExecutionTimeMs = d.ExecutionTimeMs,
+                    ErrorMessage = d.ErrorMessage
+                });
+            }
         }
         else
         {

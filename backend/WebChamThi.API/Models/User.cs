@@ -15,6 +15,8 @@ public class User
     public string Email { get; set; } = string.Empty;
     public string PasswordHash { get; set; } = string.Empty;
     public UserRole Role { get; set; } = UserRole.Student;
+    public string PreferredLanguage { get; set; } = "vi";
+    public string PreferredEditorTheme { get; set; } = "vs-dark";
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     public ICollection<Exam> CreatedExams { get; set; } = new List<Exam>();

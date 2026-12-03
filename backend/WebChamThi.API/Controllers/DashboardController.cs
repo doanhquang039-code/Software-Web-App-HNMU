@@ -41,6 +41,28 @@ public class DashboardController : ControllerBase
             ? await _db.Submissions.CountAsync(s => s.Status == SubmissionStatus.Accepted, ct)
             : await _db.Submissions.CountAsync(s => s.StudentId == uid && s.Status == SubmissionStatus.Accepted, ct);
 
+        // Các ngày trong tháng hiện tại đã có bài nộp Accepted (cho Daily Streak Calendar)
+        var monthStart = new DateTime(now.Year, now.Month, 1);
+        var activeDays = await _db.Submissions.AsNoTracking()
+            .Where(s => s.StudentId == uid && s.Status == SubmissionStatus.Accepted && s.SubmittedAt >= monthStart)
+            .Select(s => s.SubmittedAt.Day)
+            .Distinct()
+            .ToListAsync(ct);
+
+        // Thống kê chủ đề nổi bật (Trending Topics / Tags)
+        var allTags = await _db.Questions.AsNoTracking()
+            .Where(q => q.IsInBank && q.Tags != null)
+            .Select(q => q.Tags!)
+            .ToListAsync(ct);
+
+        var trendingTopics = allTags
+            .SelectMany(t => t.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .GroupBy(t => t, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new { Topic = g.Key, QuestionCount = g.Count() })
+            .OrderByDescending(x => x.QuestionCount)
+            .Take(8)
+            .ToList();
+
         return Ok(new
         {
             User = user,
@@ -51,7 +73,9 @@ public class DashboardController : ControllerBase
                 BankCount = bankCount,
                 SubmissionCount = submissionCount,
                 AcceptedCount = acceptedCount
-            }
+            },
+            ActiveDays = activeDays,
+            TrendingTopics = trendingTopics
         });
     }
 }

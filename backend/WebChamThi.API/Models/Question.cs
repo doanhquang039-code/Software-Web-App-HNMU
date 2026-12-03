@@ -14,6 +14,12 @@ public enum QuestionDifficulty
     Hard = 2
 }
 
+public enum OutputCompareMode
+{
+    IgnoreTrailingWhitespace = 0,
+    FloatTolerance = 1
+}
+
 public class Question
 {
     public int Id { get; set; }
@@ -26,6 +32,14 @@ public class Question
     public string? Tags { get; set; }
     public bool IsInBank { get; set; } = true;
     public decimal MaxScore { get; set; } = 10m;
+
+    // Cấu hình chấm & giới hạn nộp bài
+    public string AllowedLanguages { get; set; } = "cpp,python,sql";
+    public DateTime? DueAt { get; set; }
+    public int? MaxSubmissions { get; set; }
+    public OutputCompareMode CompareMode { get; set; } = OutputCompareMode.IgnoreTrailingWhitespace;
+    public double FloatEpsilon { get; set; } = 1e-6;
+    public int TestVersion { get; set; } = 1;
 
     // Lưu Rubric chấm tự luận dạng JSON (tiêu chí + thang điểm)
     public string? RubricJson { get; set; }

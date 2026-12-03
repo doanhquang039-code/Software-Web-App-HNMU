@@ -1,14 +1,21 @@
 using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using WebChamThi.API.Data;
 using WebChamThi.API.Hubs;
 using WebChamThi.API.Services;
 using WebChamThi.API.Services.Grading;
+using WebChamThi.API.Services.Storage;
 using WebChamThi.API.Workers;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Giới hạn upload file tối đa 1GB
+const long MaxUploadBytes = 1L * 1024 * 1024 * 1024;
+builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = MaxUploadBytes);
+builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit = MaxUploadBytes);
 
 // Add services to the container.
 builder.Services.AddDbContext<AppDbContext>(options =>
@@ -18,6 +25,8 @@ builder.Services.AddControllers();
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<SubmissionQueue>();
 builder.Services.AddSingleton<JwtTokenService>();
+builder.Services.AddSingleton<TestCaseStorageService>();
+builder.Services.AddSingleton<PlagiarismService>();
 builder.Services.AddSingleton<SqlGraderService>();
 builder.Services.AddSingleton<DockerCodeRunner>();
 builder.Services.AddHostedService<SubmissionWorker>();
