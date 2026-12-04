@@ -4,7 +4,8 @@ public enum UserRole
 {
     Student = 0,
     Teacher = 1,
-    Admin = 2
+    Admin = 2,
+    TeachingAssistant = 3
 }
 
 public class User

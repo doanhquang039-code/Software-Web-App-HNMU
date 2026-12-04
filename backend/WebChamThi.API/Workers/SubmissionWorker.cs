@@ -102,6 +102,7 @@ public class SubmissionWorker : BackgroundService
             submission.Score = totalWeight > 0
                 ? Math.Round(submission.Question.MaxScore * earnedWeight / totalWeight, 2)
                 : 0m;
+            submission.OriginalScore = submission.Score;
 
             submission.AiFeedbackJson = JsonSerializer.Serialize(new
             {

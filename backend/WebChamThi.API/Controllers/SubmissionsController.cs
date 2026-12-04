@@ -32,12 +32,23 @@ public class SubmissionsController : ControllerBase
     [HttpPost]
     public async Task<IActionResult> Submit([FromBody] CreateSubmissionRequest req, CancellationToken ct)
     {
-        var question = await _db.Questions.AsNoTracking().FirstOrDefaultAsync(q => q.Id == req.QuestionId, ct);
+        var question = await _db.Questions.AsNoTracking()
+            .Include(q => q.Exam)
+            .FirstOrDefaultAsync(q => q.Id == req.QuestionId, ct);
         if (question is null) return NotFound("Không tìm thấy câu hỏi.");
 
         var studentIdClaim = User?.FindFirstValue(ClaimTypes.NameIdentifier);
+        var role = User?.FindFirstValue(ClaimTypes.Role);
         var studentId = int.TryParse(studentIdClaim, out var uid) ? uid : req.StudentId;
         var now = DateTime.UtcNow;
+
+        // 0. Nếu câu hỏi thuộc đề thi của lớp học, sinh viên phải là thành viên đã được duyệt (Approved)
+        if (role == "Student" && question.Exam?.ClassroomId is int classId)
+        {
+            var isMember = await _db.ClassroomStudents.AnyAsync(
+                cs => cs.ClassroomId == classId && cs.StudentId == studentId && cs.Status == EnrollmentStatus.Approved, ct);
+            if (!isMember) return Forbid();
+        }
 
         // 1. Kiểm tra hạn nộp theo giờ Server
         if (question.DueAt.HasValue && now > question.DueAt.Value)
@@ -132,16 +143,19 @@ public class SubmissionsController : ControllerBase
     [HttpGet("{id:int}/details")]
     public async Task<IActionResult> GetDetails(int id, CancellationToken ct)
     {
+        var uidStr = User?.FindFirstValue(ClaimTypes.NameIdentifier);
         var role = User?.FindFirstValue(ClaimTypes.Role);
-        var isTeacher = role is "Teacher" or "Admin";
+        var isTeacher = role is "Teacher" or "TeachingAssistant" or "Admin";
 
         var sub = await _db.Submissions.AsNoTracking()
             .Where(s => s.Id == id)
             .Select(s => new
             {
                 s.Id,
+                s.StudentId,
                 s.QuestionId,
-                s.Status,
+                Status = s.Status.ToString(),
+                IsPublished = s.Question.Exam == null || s.Question.Exam.IsPractice || s.Question.Exam.IsScorePublished,
                 s.Score,
                 s.ExecutionTimeMs,
                 s.TestVersionUsed,
@@ -158,7 +172,28 @@ public class SubmissionsController : ControllerBase
             })
             .FirstOrDefaultAsync(ct);
 
-        return sub is null ? NotFound() : Ok(sub);
+        if (sub is null) return NotFound();
+        if (role == "Student" && int.TryParse(uidStr, out var uid) && sub.StudentId != uid)
+            return Forbid();
+
+        // Nếu chưa công bố điểm, ẩn điểm & kết quả hidden test với Sinh viên
+        if (role == "Student" && !sub.IsPublished)
+        {
+            return Ok(new
+            {
+                sub.Id,
+                sub.StudentId,
+                sub.QuestionId,
+                sub.Status,
+                IsPublished = false,
+                Score = (decimal?)null,
+                sub.ExecutionTimeMs,
+                sub.TestVersionUsed,
+                Results = sub.Results.Where(r => !r.IsHidden)
+            });
+        }
+
+        return Ok(sub);
     }
 
     [HttpGet("my")]
@@ -189,6 +224,9 @@ public class SubmissionsController : ControllerBase
     [HttpGet("{id:int}")]
     public async Task<IActionResult> GetById(int id, CancellationToken ct)
     {
+        var uidStr = User?.FindFirstValue(ClaimTypes.NameIdentifier);
+        var role = User?.FindFirstValue(ClaimTypes.Role);
+
         var s = await _db.Submissions
             .AsNoTracking()
             .Where(x => x.Id == id)
@@ -199,6 +237,7 @@ public class SubmissionsController : ControllerBase
                 x.StudentId,
                 x.Language,
                 Status = x.Status.ToString(),
+                IsPublished = x.Question.Exam == null || x.Question.Exam.IsPractice || x.Question.Exam.IsScorePublished,
                 x.Score,
                 x.ExecutionTimeMs,
                 x.MemoryUsedKb,
@@ -208,7 +247,14 @@ public class SubmissionsController : ControllerBase
             })
             .FirstOrDefaultAsync(ct);
 
-        return s is null ? NotFound() : Ok(s);
+        if (s is null) return NotFound();
+        if (role == "Student" && int.TryParse(uidStr, out var uid) && s.StudentId != uid)
+            return Forbid();
+
+        if (role == "Student" && !s.IsPublished)
+            return Ok(new { s.Id, s.QuestionId, s.StudentId, s.Language, s.Status, IsPublished = false, Score = (decimal?)null, s.SubmittedAt });
+
+        return Ok(s);
     }
 }
 

@@ -25,6 +25,7 @@ builder.Services.AddControllers();
 builder.Services.AddSignalR();
 builder.Services.AddSingleton<SubmissionQueue>();
 builder.Services.AddSingleton<JwtTokenService>();
+builder.Services.AddScoped<DataScopeService>();
 builder.Services.AddSingleton<TestCaseStorageService>();
 builder.Services.AddSingleton<PlagiarismService>();
 builder.Services.AddSingleton<SqlGraderService>();

@@ -11,7 +11,18 @@ public class Classroom
 
     public User Teacher { get; set; } = null!;
     public ICollection<ClassroomStudent> Students { get; set; } = new List<ClassroomStudent>();
+    public ICollection<ClassroomAssistant> Assistants { get; set; } = new List<ClassroomAssistant>();
     public ICollection<Exam> Exams { get; set; } = new List<Exam>();
+}
+
+public class ClassroomAssistant
+{
+    public int ClassroomId { get; set; }
+    public int UserId { get; set; }
+    public DateTime InvitedAt { get; set; } = DateTime.UtcNow;
+
+    public Classroom Classroom { get; set; } = null!;
+    public User User { get; set; } = null!;
 }
 
 public enum EnrollmentStatus

@@ -13,7 +13,13 @@ namespace WebChamThi.API.Controllers;
 public class ClassroomsController : ControllerBase
 {
     private readonly AppDbContext _db;
-    public ClassroomsController(AppDbContext db) => _db = db;
+    private readonly Services.DataScopeService _scope;
+
+    public ClassroomsController(AppDbContext db, Services.DataScopeService? scope = null)
+    {
+        _db = db;
+        _scope = scope ?? new Services.DataScopeService(db);
+    }
 
     private int CurrentUserId => int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
@@ -48,10 +54,12 @@ public class ClassroomsController : ControllerBase
         var uid = CurrentUserId;
         var role = User.FindFirstValue(ClaimTypes.Role);
 
-        if (role is "Teacher" or "Admin")
+        if (role is "Teacher" or "TeachingAssistant" or "Admin")
         {
             var teaching = await _db.Classrooms.AsNoTracking()
-                .Where(c => role == "Admin" || c.TeacherId == uid)
+                .Where(c => role == "Admin"
+                    || (role == "Teacher" && c.TeacherId == uid)
+                    || (role == "TeachingAssistant" && c.Assistants.Any(a => a.UserId == uid)))
                 .Select(c => new
                 {
                     c.Id, c.Code, c.Name, c.JoinCode,
@@ -79,9 +87,12 @@ public class ClassroomsController : ControllerBase
     }
 
     [HttpGet("{id:int}/students")]
-    [Authorize(Roles = "Teacher,Admin")]
+    [Authorize(Roles = "Teacher,TeachingAssistant,Admin")]
     public async Task<IActionResult> GetStudents(int id, CancellationToken ct)
     {
+        if (!await _scope.CanManageClassroomAsync(CurrentUserId, User.FindFirstValue(ClaimTypes.Role), id, ct))
+            return Forbid();
+
         var students = await _db.ClassroomStudents.AsNoTracking()
             .Where(cs => cs.ClassroomId == id)
             .OrderBy(cs => cs.Status)
@@ -128,9 +139,12 @@ public class ClassroomsController : ControllerBase
     }
 
     [HttpPost("{id:int}/students/{studentId:int}/approve")]
-    [Authorize(Roles = "Teacher,Admin")]
+    [Authorize(Roles = "Teacher,TeachingAssistant,Admin")]
     public async Task<IActionResult> ApproveStudent(int id, int studentId, CancellationToken ct)
     {
+        if (!await _scope.CanManageClassroomAsync(CurrentUserId, User.FindFirstValue(ClaimTypes.Role), id, ct))
+            return Forbid();
+
         var enrollment = await _db.ClassroomStudents
             .FirstOrDefaultAsync(cs => cs.ClassroomId == id && cs.StudentId == studentId, ct);
         if (enrollment is null) return NotFound();
@@ -141,9 +155,12 @@ public class ClassroomsController : ControllerBase
     }
 
     [HttpPost("{id:int}/students/{studentId:int}/reject")]
-    [Authorize(Roles = "Teacher,Admin")]
+    [Authorize(Roles = "Teacher,TeachingAssistant,Admin")]
     public async Task<IActionResult> RejectStudent(int id, int studentId, CancellationToken ct)
     {
+        if (!await _scope.CanManageClassroomAsync(CurrentUserId, User.FindFirstValue(ClaimTypes.Role), id, ct))
+            return Forbid();
+
         var enrollment = await _db.ClassroomStudents
             .FirstOrDefaultAsync(cs => cs.ClassroomId == id && cs.StudentId == studentId, ct);
         if (enrollment is null) return NotFound();
@@ -153,12 +170,40 @@ public class ClassroomsController : ControllerBase
         return Ok(new { Status = "Rejected" });
     }
 
+    public record InviteAssistantRequest(string Identifier);
+
+    // Giảng viên chủ nhiệm hoặc Admin mời Trợ giảng vào lớp
+    [HttpPost("{id:int}/invite-assistant")]
+    [Authorize(Roles = "Teacher,Admin")]
+    public async Task<IActionResult> InviteAssistant(int id, [FromBody] InviteAssistantRequest req, CancellationToken ct)
+    {
+        if (!await _scope.CanManageClassroomAsync(CurrentUserId, User.FindFirstValue(ClaimTypes.Role), id, ct))
+            return Forbid();
+
+        var ident = req.Identifier.Trim().ToLower();
+        var user = await _db.Users.FirstOrDefaultAsync(
+            u => u.Username.ToLower() == ident || u.Email.ToLower() == ident, ct);
+        if (user is null) return NotFound("Không tìm thấy người dùng.");
+
+        if (user.Role == UserRole.Student) user.Role = UserRole.TeachingAssistant;
+
+        if (!await _db.ClassroomAssistants.AnyAsync(ca => ca.ClassroomId == id && ca.UserId == user.Id, ct))
+        {
+            _db.ClassroomAssistants.Add(new ClassroomAssistant { ClassroomId = id, UserId = user.Id });
+        }
+        await _db.SaveChangesAsync(ct);
+        return Ok(new { Message = $"Đã mời {user.Username} làm trợ giảng lớp #{id}." });
+    }
+
     public record ImportStudentsRequest(List<string> Identifiers); // Danh sách username hoặc email
 
     [HttpPost("{id:int}/import-students")]
-    [Authorize(Roles = "Teacher,Admin")]
+    [Authorize(Roles = "Teacher,TeachingAssistant,Admin")]
     public async Task<IActionResult> ImportStudents(int id, [FromBody] ImportStudentsRequest req, CancellationToken ct)
     {
+        if (!await _scope.CanManageClassroomAsync(CurrentUserId, User.FindFirstValue(ClaimTypes.Role), id, ct))
+            return Forbid();
+
         if (!await _db.Classrooms.AnyAsync(c => c.Id == id, ct))
             return NotFound("Lớp học không tồn tại.");
 

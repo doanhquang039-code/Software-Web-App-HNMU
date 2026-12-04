@@ -21,9 +21,10 @@ public class AuthController : ControllerBase
         _jwt = jwt;
     }
 
-    public record RegisterRequest(string Username, string FullName, string Email, string Password, UserRole Role = UserRole.Student);
+    public record RegisterRequest(string Username, string FullName, string Email, string Password);
     public record LoginRequest(string Username, string Password);
 
+    // Tự đăng ký luôn mặc định là Student; nâng lên Teacher/Admin phải do Admin duyệt
     [HttpPost("register")]
     public async Task<IActionResult> Register([FromBody] RegisterRequest req, CancellationToken ct)
     {
@@ -35,7 +36,7 @@ public class AuthController : ControllerBase
             Username = req.Username,
             FullName = req.FullName,
             Email = req.Email,
-            Role = req.Role
+            Role = UserRole.Student
         };
         user.PasswordHash = _hasher.HashPassword(user, req.Password);
 

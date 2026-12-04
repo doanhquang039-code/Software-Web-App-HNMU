@@ -9,6 +9,7 @@ public class Exam
     public DateTime EndTime { get; set; }
     public int DurationMinutes { get; set; }
     public bool IsPractice { get; set; } = false;
+    public bool IsScorePublished { get; set; } = false;
     public int? SubjectId { get; set; }
     public int? ClassroomId { get; set; }
     public int CreatedById { get; set; }

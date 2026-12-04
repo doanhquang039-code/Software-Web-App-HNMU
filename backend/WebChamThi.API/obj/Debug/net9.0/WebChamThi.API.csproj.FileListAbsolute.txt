@@ -184,5 +184,5 @@ D:\Web-ChamThi\backend\WebChamThi.API\bin\Debug\net9.0\runtimes\win-arm64\native
 D:\Web-ChamThi\backend\WebChamThi.API\bin\Debug\net9.0\runtimes\win-x64\native\e_sqlite3.dll
 D:\Web-ChamThi\backend\WebChamThi.API\bin\Debug\net9.0\runtimes\win-x86\native\e_sqlite3.dll
 D:\Web-ChamThi\backend\WebChamThi.API\obj\Debug\net9.0\compressed\p90qz4ajww-e1vm4vwp7q.gz
-D:\Web-ChamThi\backend\WebChamThi.API\obj\Debug\net9.0\compressed\0iaxqhtloq-1rxtwu2u4f.gz
-D:\Web-ChamThi\backend\WebChamThi.API\obj\Debug\net9.0\compressed\267rp2yzd3-py3kdf51h5.gz
+D:\Web-ChamThi\backend\WebChamThi.API\obj\Debug\net9.0\compressed\9en9d7k5e0-fsz4a6yxhj.gz
+D:\Web-ChamThi\backend\WebChamThi.API\obj\Debug\net9.0\compressed\267rp2yzd3-ct4m4dtg2u.gz

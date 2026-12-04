@@ -9,29 +9,36 @@ using WebChamThi.API.Services;
 namespace WebChamThi.API.Controllers;
 
 [ApiController]
-[Authorize(Roles = "Teacher,Admin")]
+[Authorize(Roles = "Teacher,TeachingAssistant,Admin")]
 [Route("api/teacher/grading")]
 public class TeacherGradingController : ControllerBase
 {
     private readonly AppDbContext _db;
     private readonly SubmissionQueue _queue;
     private readonly PlagiarismService _plagiarism;
+    private readonly DataScopeService _scope;
 
-    public TeacherGradingController(AppDbContext db, SubmissionQueue queue, PlagiarismService plagiarism)
+    public TeacherGradingController(AppDbContext db, SubmissionQueue queue, PlagiarismService plagiarism, DataScopeService? scope = null)
     {
         _db = db;
         _queue = queue;
         _plagiarism = plagiarism;
+        _scope = scope ?? new DataScopeService(db);
     }
 
     private int ActorId => int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+    private string? ActorRole => User.FindFirstValue(ClaimTypes.Role);
 
-    // Chấm lại (Rejudge) toàn bộ bài nộp của 1 câu hỏi khi giảng viên sửa test case
+    public record RejudgeRequest(string? Reason);
+
+    // Chấm lại (Rejudge) toàn bộ bài nộp của 1 câu hỏi khi giảng viên/trợ giảng sửa test case
     [HttpPost("rejudge/{questionId:int}")]
-    public async Task<IActionResult> RejudgeQuestion(int questionId, CancellationToken ct)
+    public async Task<IActionResult> RejudgeQuestion(int questionId, [FromBody] RejudgeRequest? req = null, CancellationToken ct = default)
     {
         var question = await _db.Questions.FirstOrDefaultAsync(q => q.Id == questionId, ct);
         if (question is null) return NotFound("Không tìm thấy câu hỏi.");
+        if (question.ExamId.HasValue && !await _scope.CanManageExamAsync(ActorId, ActorRole, question.ExamId.Value, ct))
+            return Forbid();
 
         question.TestVersion++;
         var submissions = await _db.Submissions
@@ -50,7 +57,7 @@ public class TeacherGradingController : ControllerBase
             Action = "RejudgeQuestion",
             TargetEntity = "Question",
             TargetId = questionId,
-            Details = $"Rejudged {submissions.Count} submissions (TestVersion v{question.TestVersion})"
+            Details = $"Rejudged {submissions.Count} submissions (v{question.TestVersion}). Reason: {req?.Reason ?? "N/A"}"
         });
 
         await _db.SaveChangesAsync(ct);
@@ -63,16 +70,20 @@ public class TeacherGradingController : ControllerBase
 
     public record OverrideScoreRequest(decimal Score, string? Reason);
 
-    // Chỉnh điểm thủ công + lưu AuditLog
+    // Chỉnh điểm thủ công: CHỈ Giảng viên & Admin (lưu điểm gốc OriginalScore, không ghi đè mất dấu)
     [HttpPost("submissions/{submissionId:int}/override-score")]
+    [Authorize(Roles = "Teacher,Admin")]
     public async Task<IActionResult> OverrideScore(int submissionId, [FromBody] OverrideScoreRequest req, CancellationToken ct)
     {
         var sub = await _db.Submissions.Include(s => s.Question).FirstOrDefaultAsync(s => s.Id == submissionId, ct);
         if (sub is null) return NotFound();
+        if (sub.Question.ExamId.HasValue && !await _scope.CanManageExamAsync(ActorId, ActorRole, sub.Question.ExamId.Value, ct))
+            return Forbid();
         if (req.Score < 0 || req.Score > sub.Question.MaxScore)
             return BadRequest($"Điểm phải từ 0 đến {sub.Question.MaxScore}.");
 
-        var oldScore = sub.Score;
+        sub.OriginalScore ??= sub.Score;
+        var prevScore = sub.Score;
         sub.Score = req.Score;
         sub.IsApprovedByTeacher = true;
 
@@ -82,11 +93,11 @@ public class TeacherGradingController : ControllerBase
             Action = "OverrideScore",
             TargetEntity = "Submission",
             TargetId = submissionId,
-            Details = $"Score {oldScore} -> {req.Score}. Reason: {req.Reason ?? "N/A"}"
+            Details = $"Original: {sub.OriginalScore}, {prevScore} -> {req.Score}. Reason: {req.Reason ?? "N/A"}"
         });
 
         await _db.SaveChangesAsync(ct);
-        return Ok(new { sub.Id, sub.Score, sub.IsApprovedByTeacher });
+        return Ok(new { sub.Id, sub.OriginalScore, sub.Score, sub.IsApprovedByTeacher });
     }
 
     // Kiểm tra đạo văn giữa các bài nộp của cùng 1 câu hỏi

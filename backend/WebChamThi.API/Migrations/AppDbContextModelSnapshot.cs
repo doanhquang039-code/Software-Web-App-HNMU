@@ -103,6 +103,24 @@ namespace WebChamThi.API.Migrations
                     b.ToTable("Classrooms");
                 });
 
+            modelBuilder.Entity("WebChamThi.API.Models.ClassroomAssistant", b =>
+                {
+                    b.Property<int>("ClassroomId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("UserId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("InvitedAt")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("ClassroomId", "UserId");
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("ClassroomAssistants");
+                });
+
             modelBuilder.Entity("WebChamThi.API.Models.ClassroomStudent", b =>
                 {
                     b.Property<int>("ClassroomId")
@@ -153,6 +171,9 @@ namespace WebChamThi.API.Migrations
                         .HasColumnType("datetime2");
 
                     b.Property<bool>("IsPractice")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsScorePublished")
                         .HasColumnType("bit");
 
                     b.Property<DateTime>("StartTime")
@@ -358,6 +379,10 @@ namespace WebChamThi.API.Migrations
                     b.Property<int?>("MemoryUsedKb")
                         .HasColumnType("int");
 
+                    b.Property<decimal?>("OriginalScore")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("decimal(5,2)");
+
                     b.Property<int>("QuestionId")
                         .HasColumnType("int");
 
@@ -554,6 +579,25 @@ namespace WebChamThi.API.Migrations
                     b.Navigation("Teacher");
                 });
 
+            modelBuilder.Entity("WebChamThi.API.Models.ClassroomAssistant", b =>
+                {
+                    b.HasOne("WebChamThi.API.Models.Classroom", "Classroom")
+                        .WithMany("Assistants")
+                        .HasForeignKey("ClassroomId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("WebChamThi.API.Models.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Classroom");
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("WebChamThi.API.Models.ClassroomStudent", b =>
                 {
                     b.HasOne("WebChamThi.API.Models.Classroom", "Classroom")
@@ -696,6 +740,8 @@ namespace WebChamThi.API.Migrations
 
             modelBuilder.Entity("WebChamThi.API.Models.Classroom", b =>
                 {
+                    b.Navigation("Assistants");
+
                     b.Navigation("Exams");
 
                     b.Navigation("Students");

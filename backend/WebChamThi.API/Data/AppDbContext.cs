@@ -11,6 +11,7 @@ public class AppDbContext : DbContext
     public DbSet<Subject> Subjects => Set<Subject>();
     public DbSet<Classroom> Classrooms => Set<Classroom>();
     public DbSet<ClassroomStudent> ClassroomStudents => Set<ClassroomStudent>();
+    public DbSet<ClassroomAssistant> ClassroomAssistants => Set<ClassroomAssistant>();
     public DbSet<Exam> Exams => Set<Exam>();
     public DbSet<ExamVariant> ExamVariants => Set<ExamVariant>();
     public DbSet<ExamVariantQuestion> ExamVariantQuestions => Set<ExamVariantQuestion>();
@@ -65,6 +66,19 @@ public class AppDbContext : DbContext
             entity.HasOne(cs => cs.Student)
                   .WithMany()
                   .HasForeignKey(cs => cs.StudentId)
+                  .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ClassroomAssistant>(entity =>
+        {
+            entity.HasKey(ca => new { ca.ClassroomId, ca.UserId });
+            entity.HasOne(ca => ca.Classroom)
+                  .WithMany(c => c.Assistants)
+                  .HasForeignKey(ca => ca.ClassroomId)
+                  .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(ca => ca.User)
+                  .WithMany()
+                  .HasForeignKey(ca => ca.UserId)
                   .OnDelete(DeleteBehavior.Restrict);
         });
 
@@ -141,6 +155,7 @@ public class AppDbContext : DbContext
         {
             entity.Property(s => s.Language).HasMaxLength(30);
             entity.Property(s => s.Status).HasConversion<string>().HasMaxLength(30);
+            entity.Property(s => s.OriginalScore).HasPrecision(5, 2);
             entity.Property(s => s.Score).HasPrecision(5, 2);
 
             // Đánh index tối ưu cho truy vấn lịch sử, rate limit & bảng điểm

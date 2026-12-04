@@ -32,6 +32,7 @@ public class Submission
     public bool IsApprovedByTeacher { get; set; } = false;
 
     public SubmissionStatus Status { get; set; } = SubmissionStatus.Pending;
+    public decimal? OriginalScore { get; set; }
     public decimal? Score { get; set; }
     public int TestVersionUsed { get; set; } = 1;
     public int? QueuePosition { get; set; }
