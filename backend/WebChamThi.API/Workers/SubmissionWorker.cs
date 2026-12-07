@@ -17,6 +17,8 @@ public class SubmissionWorker : BackgroundService
     private readonly SqlGraderService _sqlGrader;
     private readonly DockerCodeRunner _dockerRunner;
     private readonly ILogger<SubmissionWorker> _logger;
+    // Chấm song song tối đa 4 bài cùng lúc để chịu tải cuối giờ thi
+    private readonly SemaphoreSlim _concurrency = new(4, 4);
 
     public SubmissionWorker(
         SubmissionQueue queue,
@@ -36,17 +38,32 @@ public class SubmissionWorker : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var runningTasks = new List<Task>();
+
         await foreach (var submissionId in _queue.DequeueAllAsync(stoppingToken))
         {
-            try
+            await _concurrency.WaitAsync(stoppingToken);
+            var task = Task.Run(async () =>
             {
-                await ProcessSubmissionAsync(submissionId, stoppingToken);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Lỗi khi chấm bài nộp {SubmissionId}", submissionId);
-            }
+                try
+                {
+                    await ProcessSubmissionAsync(submissionId, stoppingToken);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Lỗi khi chấm bài nộp {SubmissionId}", submissionId);
+                }
+                finally
+                {
+                    _concurrency.Release();
+                }
+            }, stoppingToken);
+
+            runningTasks.RemoveAll(t => t.IsCompleted);
+            runningTasks.Add(task);
         }
+
+        await Task.WhenAll(runningTasks);
     }
 
     private async Task ProcessSubmissionAsync(int submissionId, CancellationToken ct)

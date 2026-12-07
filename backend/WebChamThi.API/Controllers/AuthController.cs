@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using WebChamThi.API.Data;
 using WebChamThi.API.Models;
@@ -26,6 +27,7 @@ public class AuthController : ControllerBase
 
     // Tự đăng ký luôn mặc định là Student; nâng lên Teacher/Admin phải do Admin duyệt
     [HttpPost("register")]
+    [EnableRateLimiting("AuthPolicy")]
     public async Task<IActionResult> Register([FromBody] RegisterRequest req, CancellationToken ct)
     {
         if (await _db.Users.AnyAsync(u => u.Username == req.Username || u.Email == req.Email, ct))
@@ -47,6 +49,7 @@ public class AuthController : ControllerBase
     }
 
     [HttpPost("login")]
+    [EnableRateLimiting("AuthPolicy")]
     public async Task<IActionResult> Login([FromBody] LoginRequest req, CancellationToken ct)
     {
         var user = await _db.Users.FirstOrDefaultAsync(u => u.Username == req.Username, ct);

@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using WebChamThi.API.Data;
 using WebChamThi.API.Models;
@@ -30,6 +31,7 @@ public class SubmissionsController : ControllerBase
         string? EssayAnswer);
 
     [HttpPost]
+    [EnableRateLimiting("SubmitPolicy")]
     public async Task<IActionResult> Submit([FromBody] CreateSubmissionRequest req, CancellationToken ct)
     {
         var question = await _db.Questions.AsNoTracking()
@@ -105,6 +107,7 @@ public class SubmissionsController : ControllerBase
     public record UploadSubmissionRequest(int QuestionId, string? Language, IFormFile File);
 
     [HttpPost("upload")]
+    [EnableRateLimiting("SubmitPolicy")]
     [RequestSizeLimit(1L * 1024 * 1024 * 1024)]
     [RequestFormLimits(MultipartBodyLengthLimit = 1L * 1024 * 1024 * 1024)]
     public async Task<IActionResult> UploadFile([FromForm] UploadSubmissionRequest req, CancellationToken ct)
