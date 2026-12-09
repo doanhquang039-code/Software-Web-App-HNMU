@@ -74,6 +74,34 @@ public class SqlGraderService
         return new CodeRunResult(overallStatus, passed, cases.Count, maxTime, null, details);
     }
 
+    public async Task<(bool Success, string Output, string? Error, int ElapsedMs)> RunSingleAsync(
+        string studentSql, string? initSql, CancellationToken ct = default)
+    {
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            await using var conn = new SqliteConnection("Data Source=:memory:");
+            await conn.OpenAsync(ct);
+            if (!string.IsNullOrWhiteSpace(initSql))
+            {
+                await using var initCmd = conn.CreateCommand();
+                initCmd.CommandText = initSql;
+                await initCmd.ExecuteNonQueryAsync(ct);
+            }
+            await using var queryCmd = conn.CreateCommand();
+            queryCmd.CommandText = studentSql;
+            queryCmd.CommandTimeout = 2;
+            var output = await ReadResultAsTextAsync(queryCmd, ct);
+            sw.Stop();
+            return (true, output, null, (int)sw.ElapsedMilliseconds);
+        }
+        catch (SqliteException ex)
+        {
+            sw.Stop();
+            return (false, "", ex.Message, (int)sw.ElapsedMilliseconds);
+        }
+    }
+
     private static async Task<string> ReadResultAsTextAsync(SqliteCommand cmd, CancellationToken ct)
     {
         await using var reader = await cmd.ExecuteReaderAsync(ct);

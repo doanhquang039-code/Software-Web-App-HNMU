@@ -20,6 +20,7 @@ public class AppDbContext : DbContext
     public DbSet<Submission> Submissions => Set<Submission>();
     public DbSet<SubmissionResult> SubmissionResults => Set<SubmissionResult>();
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+    public DbSet<ProctorLog> ProctorLogs => Set<ProctorLog>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -194,6 +195,21 @@ public class AppDbContext : DbContext
             entity.HasOne(a => a.ActorUser)
                   .WithMany()
                   .HasForeignKey(a => a.ActorUserId)
+                  .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ProctorLog>(entity =>
+        {
+            entity.Property(p => p.EventType).HasMaxLength(40);
+            entity.Property(p => p.IpAddress).HasMaxLength(64);
+            entity.HasIndex(p => new { p.ExamId, p.StudentId });
+            entity.HasOne(p => p.Exam)
+                  .WithMany()
+                  .HasForeignKey(p => p.ExamId)
+                  .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(p => p.Student)
+                  .WithMany()
+                  .HasForeignKey(p => p.StudentId)
                   .OnDelete(DeleteBehavior.Restrict);
         });
     }

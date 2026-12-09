@@ -52,6 +52,15 @@ public class SubmissionsController : ControllerBase
             if (!isMember) return Forbid();
         }
 
+        // 0b. Khóa nộp bài nếu sinh viên vi phạm chống gian lận >= 5 lần trong kỳ thi chính thức
+        if (role == "Student" && question.Exam is { IsPractice: false } exam)
+        {
+            var violations = await _db.ProctorLogs.CountAsync(
+                p => p.ExamId == exam.Id && p.StudentId == studentId, ct);
+            if (violations >= 5)
+                return BadRequest("Bài thi đã bị khóa do vượt quá số lần vi phạm quy chế (>= 5 lần).");
+        }
+
         // 1. Kiểm tra hạn nộp theo giờ Server
         if (question.DueAt.HasValue && now > question.DueAt.Value)
             return BadRequest("Đã quá hạn nộp bài.");
@@ -104,6 +113,36 @@ public class SubmissionsController : ControllerBase
         return Accepted(new { submission.Id, Status = submission.Status.ToString(), QueuePosition = queuePos });
     }
 
+    public record RunCustomRequest(string Language, string SourceCode, string? CustomInput, int? QuestionId = null);
+
+    // Chạy thử với Custom Input: không lưu DB, không tốn lượt nộp
+    [HttpPost("run-custom")]
+    [EnableRateLimiting("SubmitPolicy")]
+    public async Task<IActionResult> RunCustom(
+        [FromBody] RunCustomRequest req,
+        [FromServices] Services.Grading.DockerCodeRunner dockerRunner,
+        [FromServices] Services.Grading.SqlGraderService sqlGrader,
+        CancellationToken ct)
+    {
+        var lang = req.Language.Trim().ToLowerInvariant();
+        if (lang == "sql")
+        {
+            string? initSql = req.CustomInput;
+            if (string.IsNullOrWhiteSpace(initSql) && req.QuestionId.HasValue)
+            {
+                initSql = await _db.TestCases.AsNoTracking()
+                    .Where(t => t.QuestionId == req.QuestionId.Value && !t.IsHidden)
+                    .Select(t => t.Input)
+                    .FirstOrDefaultAsync(ct);
+            }
+            var sqlRes = await sqlGrader.RunSingleAsync(req.SourceCode, initSql, ct);
+            return Ok(new { Status = sqlRes.Success ? "Success" : "RuntimeError", sqlRes.Output, sqlRes.Error, sqlRes.ElapsedMs });
+        }
+
+        var res = await dockerRunner.RunCustomAsync(lang, req.SourceCode, req.CustomInput ?? "", ct);
+        return Ok(new { res.Status, res.Output, res.Error, res.ElapsedMs });
+    }
+
     public record UploadSubmissionRequest(int QuestionId, string? Language, IFormFile File);
 
     [HttpPost("upload")]
@@ -134,12 +173,43 @@ public class SubmissionsController : ControllerBase
         if (string.IsNullOrWhiteSpace(lang))
             return BadRequest("Định dạng file không được hỗ trợ (chấp nhận .cpp, .py, .sql, .java, .js, .txt).");
 
-        using var reader = new StreamReader(req.File.OpenReadStream());
-        var sourceCode = await reader.ReadToEndAsync(ct);
+        // File <= 512KB đọc vào DB; file lớn (> 512KB, tối đa 1GB) stream thẳng ra đĩa tránh tràn RAM
+        const int inlineLimit = 512 * 1024;
+        if (req.File.Length <= inlineLimit)
+        {
+            using var reader = new StreamReader(req.File.OpenReadStream());
+            var sourceCode = await reader.ReadToEndAsync(ct);
+            return await Submit(
+                new CreateSubmissionRequest(req.QuestionId, 0, lang, sourceCode, null),
+                ct);
+        }
 
-        return await Submit(
-            new CreateSubmissionRequest(req.QuestionId, 0, lang, sourceCode, null),
+        var uploadDir = @"D:\Web-ChamThi\storage\submissions";
+        Directory.CreateDirectory(uploadDir);
+        var savedPath = Path.Combine(uploadDir, $"{Guid.NewGuid():N}{ext}");
+        await using (var fs = new FileStream(savedPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+        {
+            await req.File.CopyToAsync(fs, ct);
+        }
+
+        var res = await Submit(
+            new CreateSubmissionRequest(req.QuestionId, 0, lang, $"[File stored on disk: {req.File.FileName}]", null),
             ct);
+
+        if (res is AcceptedResult accepted && accepted.Value is not null)
+        {
+            var subIdProp = accepted.Value.GetType().GetProperty("Id");
+            if (subIdProp?.GetValue(accepted.Value) is int subId)
+            {
+                var sub = await _db.Submissions.FindAsync(new object[] { subId }, ct);
+                if (sub is not null)
+                {
+                    sub.SourceFilePath = savedPath;
+                    await _db.SaveChangesAsync(ct);
+                }
+            }
+        }
+        return res;
     }
 
     // Xem chi tiết từng test case (luôn ẩn Input/Output của Hidden test case với sinh viên)

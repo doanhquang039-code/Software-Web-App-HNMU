@@ -1,8 +1,10 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using WebChamThi.API.Data;
 using WebChamThi.API.Models;
+using WebChamThi.API.Services.Storage;
 
 namespace WebChamThi.API.Controllers;
 
@@ -12,9 +14,22 @@ namespace WebChamThi.API.Controllers;
 public class QuestionBankController : ControllerBase
 {
     private readonly AppDbContext _db;
-    public QuestionBankController(AppDbContext db) => _db = db;
+    private readonly TestCaseStorageService _storage;
 
-    public record BankTestCaseDto(string Input, string ExpectedOutput, bool IsHidden = true, int TimeLimitMs = 2000, int MemoryLimitMb = 256);
+    public QuestionBankController(AppDbContext db, TestCaseStorageService? storage = null)
+    {
+        _db = db;
+        _storage = storage ?? new TestCaseStorageService(new ConfigurationBuilder().Build());
+    }
+
+    public record BankTestCaseDto(
+        string Input,
+        string ExpectedOutput,
+        bool IsHidden = true,
+        int TimeLimitMs = 2000,
+        int MemoryLimitMb = 256,
+        decimal Weight = 1m);
+
     public record CreateBankQuestionRequest(
         string Title,
         string Content,
@@ -22,10 +37,16 @@ public class QuestionBankController : ControllerBase
         string Difficulty = "Easy",
         string? Tags = null,
         decimal MaxScore = 10m,
+        string AllowedLanguages = "cpp,python,sql",
+        int? MaxSubmissions = null,
+        DateTime? DueAt = null,
+        string CompareMode = "IgnoreTrailingWhitespace",
+        double FloatEpsilon = 1e-6,
+        string? CheckerScript = null,
         List<BankTestCaseDto>? TestCases = null);
 
     [HttpGet("questions")]
-    [Authorize(Roles = "Teacher,Admin")]
+    [Authorize(Roles = "Teacher,TeachingAssistant,Admin")]
     public async Task<IActionResult> GetBankQuestions(
         [FromQuery] int? subjectId,
         [FromQuery] string? difficulty,
@@ -37,16 +58,70 @@ public class QuestionBankController : ControllerBase
             query = query.Where(q => q.Difficulty == diff);
 
         var list = await query
+            .OrderByDescending(q => q.Id)
             .Select(q => new
             {
-                q.Id, q.Title,
+                q.Id,
+                q.Title,
+                q.SubjectId,
+                SubjectName = q.Subject != null ? q.Subject.Name : null,
                 Type = q.Type.ToString(),
                 Difficulty = q.Difficulty.ToString(),
-                q.Tags, q.MaxScore,
+                q.Tags,
+                q.MaxScore,
+                q.AllowedLanguages,
+                q.MaxSubmissions,
+                q.DueAt,
+                CompareMode = q.CompareMode.ToString(),
+                q.TestVersion,
                 TestCaseCount = q.TestCases.Count
             })
             .ToListAsync(ct);
         return Ok(list);
+    }
+
+    [HttpGet("questions/{id:int}")]
+    [Authorize(Roles = "Teacher,TeachingAssistant,Admin")]
+    public async Task<IActionResult> GetBankQuestionDetail(int id, CancellationToken ct)
+    {
+        var q = await _db.Questions.AsNoTracking()
+            .Include(x => x.TestCases)
+            .FirstOrDefaultAsync(x => x.Id == id && x.IsInBank, ct);
+        if (q is null) return NotFound();
+
+        var testCases = new List<object>();
+        foreach (var tc in q.TestCases)
+        {
+            testCases.Add(new
+            {
+                tc.Id,
+                Input = await _storage.ReadInputAsync(tc, ct),
+                ExpectedOutput = await _storage.ReadExpectedOutputAsync(tc, ct),
+                tc.IsHidden,
+                tc.TimeLimitMs,
+                tc.MemoryLimitMb,
+                tc.Weight
+            });
+        }
+
+        return Ok(new
+        {
+            q.Id,
+            q.Title,
+            q.Content,
+            q.SubjectId,
+            Difficulty = q.Difficulty.ToString(),
+            q.Tags,
+            q.MaxScore,
+            q.AllowedLanguages,
+            q.MaxSubmissions,
+            q.DueAt,
+            CompareMode = q.CompareMode.ToString(),
+            q.FloatEpsilon,
+            q.CheckerScript,
+            q.TestVersion,
+            TestCases = testCases
+        });
     }
 
     [HttpPost("questions")]
@@ -55,6 +130,8 @@ public class QuestionBankController : ControllerBase
     {
         if (!Enum.TryParse<QuestionDifficulty>(req.Difficulty, true, out var diff))
             return BadRequest("Độ khó phải là Easy, Medium hoặc Hard.");
+
+        Enum.TryParse<OutputCompareMode>(req.CompareMode, true, out var cmpMode);
 
         var q = new Question
         {
@@ -65,27 +142,118 @@ public class QuestionBankController : ControllerBase
             Difficulty = diff,
             Tags = req.Tags,
             IsInBank = true,
-            MaxScore = req.MaxScore
+            MaxScore = req.MaxScore,
+            AllowedLanguages = string.IsNullOrWhiteSpace(req.AllowedLanguages) ? "cpp,python,sql" : req.AllowedLanguages,
+            MaxSubmissions = req.MaxSubmissions,
+            DueAt = req.DueAt,
+            CompareMode = cmpMode,
+            FloatEpsilon = req.FloatEpsilon,
+            CheckerScript = req.CheckerScript
         };
+
+        _db.Questions.Add(q);
+        await _db.SaveChangesAsync(ct);
 
         if (req.TestCases is not null)
         {
             foreach (var tc in req.TestCases)
             {
+                var (inInline, inPath) = await _storage.SaveContentAsync(q.Id, "in", tc.Input, ct);
+                var (outInline, outPath) = await _storage.SaveContentAsync(q.Id, "out", tc.ExpectedOutput, ct);
                 q.TestCases.Add(new TestCase
                 {
-                    Input = tc.Input,
-                    ExpectedOutput = tc.ExpectedOutput,
+                    Input = inInline,
+                    InputFilePath = inPath,
+                    ExpectedOutput = outInline,
+                    ExpectedOutputFilePath = outPath,
                     IsHidden = tc.IsHidden,
                     TimeLimitMs = tc.TimeLimitMs,
-                    MemoryLimitMb = tc.MemoryLimitMb
+                    MemoryLimitMb = tc.MemoryLimitMb,
+                    Weight = tc.Weight > 0 ? tc.Weight : 1m
+                });
+            }
+            await _db.SaveChangesAsync(ct);
+        }
+
+        return Ok(new { q.Id, q.Title, Difficulty = q.Difficulty.ToString(), TestCaseCount = q.TestCases.Count });
+    }
+
+    [HttpPut("questions/{id:int}")]
+    [Authorize(Roles = "Teacher,Admin")]
+    public async Task<IActionResult> UpdateBankQuestion(int id, [FromBody] CreateBankQuestionRequest req, CancellationToken ct)
+    {
+        var q = await _db.Questions.Include(x => x.TestCases).FirstOrDefaultAsync(x => x.Id == id && x.IsInBank, ct);
+        if (q is null) return NotFound();
+        if (!Enum.TryParse<QuestionDifficulty>(req.Difficulty, true, out var diff))
+            return BadRequest("Độ khó không hợp lệ.");
+
+        Enum.TryParse<OutputCompareMode>(req.CompareMode, true, out var cmpMode);
+
+        q.Title = req.Title;
+        q.Content = req.Content;
+        q.SubjectId = req.SubjectId;
+        q.Difficulty = diff;
+        q.Tags = req.Tags;
+        q.MaxScore = req.MaxScore;
+        q.AllowedLanguages = string.IsNullOrWhiteSpace(req.AllowedLanguages) ? "cpp,python,sql" : req.AllowedLanguages;
+        q.MaxSubmissions = req.MaxSubmissions;
+        q.DueAt = req.DueAt;
+        q.CompareMode = cmpMode;
+        q.FloatEpsilon = req.FloatEpsilon;
+        q.CheckerScript = req.CheckerScript;
+
+        if (req.TestCases is not null)
+        {
+            _db.TestCases.RemoveRange(q.TestCases);
+            q.TestVersion++;
+            foreach (var tc in req.TestCases)
+            {
+                var (inInline, inPath) = await _storage.SaveContentAsync(q.Id, "in", tc.Input, ct);
+                var (outInline, outPath) = await _storage.SaveContentAsync(q.Id, "out", tc.ExpectedOutput, ct);
+                q.TestCases.Add(new TestCase
+                {
+                    Input = inInline,
+                    InputFilePath = inPath,
+                    ExpectedOutput = outInline,
+                    ExpectedOutputFilePath = outPath,
+                    IsHidden = tc.IsHidden,
+                    TimeLimitMs = tc.TimeLimitMs,
+                    MemoryLimitMb = tc.MemoryLimitMb,
+                    Weight = tc.Weight > 0 ? tc.Weight : 1m
                 });
             }
         }
 
-        _db.Questions.Add(q);
+        var uidStr = User?.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (int.TryParse(uidStr, out var actorId))
+        {
+            _db.AuditLogs.Add(new AuditLog
+            {
+                ActorUserId = actorId,
+                Action = "UpdateBankQuestion",
+                TargetEntity = "Question",
+                TargetId = q.Id,
+                Details = $"Updated question & tests (v{q.TestVersion})"
+            });
+        }
+
         await _db.SaveChangesAsync(ct);
-        return Ok(new { q.Id, q.Title, Difficulty = q.Difficulty.ToString(), TestCaseCount = q.TestCases.Count });
+        return Ok(new { q.Id, q.Title, q.TestVersion });
+    }
+
+    [HttpDelete("questions/{id:int}")]
+    [Authorize(Roles = "Teacher,Admin")]
+    public async Task<IActionResult> DeleteBankQuestion(int id, CancellationToken ct)
+    {
+        var q = await _db.Questions.FirstOrDefaultAsync(x => x.Id == id && x.IsInBank, ct);
+        if (q is null) return NotFound();
+
+        var refs = await _db.ExamVariantQuestions.Where(v => v.QuestionId == id).ToListAsync(ct);
+        if (refs.Count > 0) _db.ExamVariantQuestions.RemoveRange(refs);
+
+        _db.Questions.Remove(q);
+        await _db.SaveChangesAsync(ct);
+        return Ok(new { DeletedId = id });
     }
 
     // Khu ôn luyện tự do cho Sinh viên (ẩn test case ẩn)
@@ -113,4 +281,3 @@ public class QuestionBankController : ControllerBase
         return Ok(list);
     }
 }
-

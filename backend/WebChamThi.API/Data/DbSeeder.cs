@@ -38,9 +38,10 @@ public static class DbSeeder
             db.Users.Add(teacher);
         }
 
-        if (!await db.Users.AnyAsync(u => u.Username == "student"))
+        var student = await db.Users.FirstOrDefaultAsync(u => u.Username == "student");
+        if (student is null)
         {
-            var student = new User
+            student = new User
             {
                 Username = "student",
                 FullName = "Trần Minh Sinh Viên",
@@ -96,6 +97,18 @@ public static class DbSeeder
                 TeacherId = teacher.Id
             };
             db.Classrooms.Add(classroom);
+            await db.SaveChangesAsync();
+        }
+
+        // Đảm bảo tài khoản student mẫu đã được duyệt vào lớp mẫu
+        if (!await db.ClassroomStudents.AnyAsync(cs => cs.ClassroomId == classroom.Id && cs.StudentId == student.Id))
+        {
+            db.ClassroomStudents.Add(new ClassroomStudent
+            {
+                ClassroomId = classroom.Id,
+                StudentId = student.Id,
+                Status = EnrollmentStatus.Approved
+            });
             await db.SaveChangesAsync();
         }
 

@@ -97,12 +97,15 @@ public class SubmissionWorker : BackgroundService
         else if (submission.Question.Type == QuestionType.Code)
         {
             var lang = submission.Language?.Trim().ToLowerInvariant() ?? "";
-            var source = submission.SourceCode ?? "";
+            var source = !string.IsNullOrEmpty(submission.SourceFilePath) && File.Exists(submission.SourceFilePath)
+                ? await File.ReadAllTextAsync(submission.SourceFilePath, ct)
+                : (submission.SourceCode ?? "");
             var result = lang == "sql"
                 ? await _sqlGrader.GradeAsync(source, submission.Question.TestCases, ct)
                 : await _dockerRunner.RunAsync(
                     lang, source, submission.Question.TestCases,
-                    submission.Question.CompareMode, submission.Question.FloatEpsilon, ct);
+                    submission.Question.CompareMode, submission.Question.FloatEpsilon,
+                    submission.Question.CheckerScript, ct);
 
             submission.Status = result.OverallStatus;
             submission.ExecutionTimeMs = result.MaxExecutionTimeMs;

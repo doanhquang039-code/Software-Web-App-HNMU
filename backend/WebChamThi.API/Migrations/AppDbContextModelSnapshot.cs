@@ -242,6 +242,44 @@ namespace WebChamThi.API.Migrations
                     b.ToTable("ExamVariantQuestions");
                 });
 
+            modelBuilder.Entity("WebChamThi.API.Models.ProctorLog", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Details")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<int>("ExamId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("IpAddress")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<int>("StudentId")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("StudentId");
+
+                    b.HasIndex("ExamId", "StudentId");
+
+                    b.ToTable("ProctorLogs");
+                });
+
             modelBuilder.Entity("WebChamThi.API.Models.Question", b =>
                 {
                     b.Property<int>("Id")
@@ -254,6 +292,9 @@ namespace WebChamThi.API.Migrations
                         .IsRequired()
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("CheckerScript")
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("CompareMode")
                         .IsRequired()
@@ -394,6 +435,9 @@ namespace WebChamThi.API.Migrations
                         .HasColumnType("decimal(5,2)");
 
                     b.Property<string>("SourceCode")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("SourceFilePath")
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("Status")
@@ -670,6 +714,25 @@ namespace WebChamThi.API.Migrations
                     b.Navigation("ExamVariant");
 
                     b.Navigation("Question");
+                });
+
+            modelBuilder.Entity("WebChamThi.API.Models.ProctorLog", b =>
+                {
+                    b.HasOne("WebChamThi.API.Models.Exam", "Exam")
+                        .WithMany()
+                        .HasForeignKey("ExamId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("WebChamThi.API.Models.User", "Student")
+                        .WithMany()
+                        .HasForeignKey("StudentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Exam");
+
+                    b.Navigation("Student");
                 });
 
             modelBuilder.Entity("WebChamThi.API.Models.Question", b =>

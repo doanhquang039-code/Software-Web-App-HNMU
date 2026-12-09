@@ -23,6 +23,7 @@ public class Submission
     // Dành cho bài Code
     public string? Language { get; set; }
     public string? SourceCode { get; set; }
+    public string? SourceFilePath { get; set; }
     public int? ExecutionTimeMs { get; set; }
     public int? MemoryUsedKb { get; set; }
 

@@ -17,7 +17,8 @@ public enum QuestionDifficulty
 public enum OutputCompareMode
 {
     IgnoreTrailingWhitespace = 0,
-    FloatTolerance = 1
+    FloatTolerance = 1,
+    CustomChecker = 2
 }
 
 public class Question
@@ -39,6 +40,7 @@ public class Question
     public int? MaxSubmissions { get; set; }
     public OutputCompareMode CompareMode { get; set; } = OutputCompareMode.IgnoreTrailingWhitespace;
     public double FloatEpsilon { get; set; } = 1e-6;
+    public string? CheckerScript { get; set; }
     public int TestVersion { get; set; } = 1;
 
     // Lưu Rubric chấm tự luận dạng JSON (tiêu chí + thang điểm)

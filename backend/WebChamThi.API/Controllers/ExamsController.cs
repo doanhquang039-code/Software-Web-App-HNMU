@@ -20,6 +20,50 @@ public class ExamsController : ControllerBase
         _scope = scope ?? new Services.DataScopeService(db);
     }
 
+    [HttpGet("subjects")]
+    public async Task<IActionResult> GetSubjects(CancellationToken ct)
+        => Ok(await _db.Subjects.AsNoTracking().Select(s => new { s.Id, s.Code, s.Name }).ToListAsync(ct));
+
+    // Sinh viên tự tạo Đề thi thử (Mock Exam) từ Ngân hàng câu hỏi theo Môn học
+    [HttpPost("mock")]
+    public async Task<IActionResult> CreateMockExam([FromBody] CreateMockExamRequest req, CancellationToken ct)
+    {
+        var uid = int.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
+        var query = _db.Questions.AsNoTracking().Where(q => q.IsInBank && q.Type == QuestionType.Code);
+        if (req.SubjectId.HasValue)
+            query = query.Where(q => q.SubjectId == req.SubjectId.Value);
+
+        var pool = await query.Select(q => q.Id).ToListAsync(ct);
+        if (pool.Count == 0) return BadRequest("Môn học này chưa có bài tập nào trong Ngân hàng.");
+
+        var count = Math.Clamp(req.QuestionCount, 1, Math.Min(5, pool.Count));
+        var picked = pool.OrderBy(_ => Random.Shared.Next()).Take(count).ToList();
+
+        var now = DateTime.UtcNow;
+        var exam = new Exam
+        {
+            Title = $"Thi thử Ôn tập ({DateTime.Now:dd/MM HH:mm})",
+            Description = "Đề thi thử sinh tự động giúp ôn tập trước kỳ thi.",
+            SubjectId = req.SubjectId,
+            IsPractice = true,
+            IsScorePublished = true,
+            StartTime = now.AddMinutes(-1),
+            EndTime = now.AddMinutes(req.DurationMinutes + 10),
+            DurationMinutes = req.DurationMinutes,
+            CreatedById = uid
+        };
+
+        var variant = new ExamVariant { VariantCode = "MOCK" };
+        for (var i = 0; i < picked.Count; i++)
+            variant.VariantQuestions.Add(new ExamVariantQuestion { QuestionId = picked[i], OrderIndex = i + 1 });
+
+        exam.Variants.Add(variant);
+        _db.Exams.Add(exam);
+        await _db.SaveChangesAsync(ct);
+
+        return Ok(new { exam.Id, exam.Title, QuestionCount = picked.Count });
+    }
+
     [HttpGet]
     public async Task<IActionResult> GetAll([FromQuery] int? subjectId, [FromQuery] int? classroomId, CancellationToken ct)
     {
@@ -48,8 +92,8 @@ public class ExamsController : ControllerBase
                 e.Id,
                 e.Title,
                 e.Description,
-                e.StartTime,
-                e.EndTime,
+                StartTime = DateTime.SpecifyKind(e.StartTime, DateTimeKind.Utc),
+                EndTime = DateTime.SpecifyKind(e.EndTime, DateTimeKind.Utc),
                 e.DurationMinutes,
                 e.SubjectId,
                 SubjectName = e.Subject != null ? e.Subject.Name : null,
@@ -73,8 +117,8 @@ public class ExamsController : ControllerBase
             SubjectId = req.SubjectId,
             ClassroomId = req.ClassroomId,
             IsPractice = req.IsPractice,
-            StartTime = req.StartTime,
-            EndTime = req.EndTime,
+            StartTime = req.StartTime.ToUniversalTime(),
+            EndTime = req.EndTime.ToUniversalTime(),
             DurationMinutes = req.DurationMinutes,
             CreatedById = int.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value)
         };
@@ -301,9 +345,100 @@ public class ExamsController : ControllerBase
             .ToListAsync(ct);
         return Ok(results);
     }
+
+    // Bảng xếp hạng ICPC: tính số bài AC + Penalty (20 phút mỗi lần nộp sai trước khi AC)
+    [HttpGet("{id:int}/scoreboard")]
+    public async Task<IActionResult> GetScoreboard(int id, CancellationToken ct)
+    {
+        var exam = await _db.Exams.AsNoTracking()
+            .Where(e => e.Id == id)
+            .Select(e => new
+            {
+                e.Id,
+                e.Title,
+                e.StartTime,
+                Questions = e.Questions.Select(q => new { q.Id, q.Title }).ToList(),
+                VariantQuestions = e.Variants.SelectMany(v => v.VariantQuestions.Select(vq => new { vq.Question.Id, vq.Question.Title })).ToList()
+            })
+            .FirstOrDefaultAsync(ct);
+
+        if (exam is null) return NotFound();
+
+        var questions = exam.Questions.Concat(exam.VariantQuestions)
+            .GroupBy(q => q.Id)
+            .Select(g => (g.First().Id, g.First().Title))
+            .ToList();
+
+        var qIds = questions.Select(q => q.Id).ToHashSet();
+
+        var subs = await _db.Submissions.AsNoTracking()
+            .Where(s => qIds.Contains(s.QuestionId) && s.SubmittedAt >= exam.StartTime)
+            .Select(s => new { s.StudentId, StudentName = s.Student.FullName, s.QuestionId, s.Status, s.SubmittedAt })
+            .ToListAsync(ct);
+
+        var rows = Services.IcpcScoreboardService.Compute(
+            exam.StartTime,
+            questions,
+            subs.Select(s => (s.StudentId, s.StudentName, s.QuestionId, s.Status, s.SubmittedAt)));
+
+        return Ok(new { exam.Id, exam.Title, Questions = questions.Select(q => new { q.Id, q.Title }), Rows = rows });
+    }
+
+    public record ProctorEventRequest(string EventType, string? Details = null);
+
+    // Ghi nhận vi phạm chống gian lận từ trình duyệt thí sinh (lưu giờ Server + IP)
+    [HttpPost("{id:int}/proctor-event")]
+    public async Task<IActionResult> LogProctorEvent(int id, [FromBody] ProctorEventRequest req, CancellationToken ct)
+    {
+        var uid = int.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
+        var ip = HttpContext.Connection.RemoteIpAddress?.ToString();
+
+        _db.ProctorLogs.Add(new ProctorLog
+        {
+            ExamId = id,
+            StudentId = uid,
+            EventType = req.EventType,
+            Details = req.Details,
+            IpAddress = ip,
+            CreatedAt = DateTime.UtcNow
+        });
+        await _db.SaveChangesAsync(ct);
+
+        var total = await _db.ProctorLogs.CountAsync(p => p.ExamId == id && p.StudentId == uid, ct);
+        return Ok(new { TotalViolations = total, IsLocked = total >= 5 });
+    }
+
+    // Giảng viên/Trợ giảng/Admin xem nhật ký vi phạm của kỳ thi
+    [HttpGet("{id:int}/proctor-logs")]
+    [Authorize(Roles = "Teacher,TeachingAssistant,Admin")]
+    public async Task<IActionResult> GetProctorLogs(int id, CancellationToken ct)
+    {
+        var uid = int.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
+        var role = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
+        if (!await _scope.CanManageExamAsync(uid, role, id, ct))
+            return Forbid();
+
+        var logs = await _db.ProctorLogs.AsNoTracking()
+            .Where(p => p.ExamId == id)
+            .OrderByDescending(p => p.CreatedAt)
+            .Select(p => new
+            {
+                p.Id,
+                p.StudentId,
+                StudentName = p.Student.FullName,
+                p.EventType,
+                p.Details,
+                p.IpAddress,
+                p.CreatedAt
+            })
+            .ToListAsync(ct);
+
+        return Ok(logs);
+    }
 }
 
 public record CreateExamRequest(string Title, string? Description, int? SubjectId, DateTime StartTime, DateTime EndTime, int DurationMinutes, int? ClassroomId = null, bool IsPractice = false);
+public record CreateMockExamRequest(int? SubjectId, int QuestionCount = 3, int DurationMinutes = 45);
 public record CreateQuestionRequest(string Title, string Content, string Type, decimal MaxScore, string? OptionsJson, string? CorrectOption, string? RubricJson);
 public record GenerateVariantsRequest(int VariantCount = 2, int EasyCount = 1, int MediumCount = 1, int HardCount = 0, int? SubjectId = null);
 
