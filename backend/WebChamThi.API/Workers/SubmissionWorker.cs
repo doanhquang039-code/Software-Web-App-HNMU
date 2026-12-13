@@ -5,6 +5,7 @@ using WebChamThi.API.Data;
 using WebChamThi.API.Hubs;
 using WebChamThi.API.Models;
 using WebChamThi.API.Services;
+using WebChamThi.API.Services.AI;
 using WebChamThi.API.Services.Grading;
 
 namespace WebChamThi.API.Workers;
@@ -16,6 +17,7 @@ public class SubmissionWorker : BackgroundService
     private readonly IHubContext<GradingHub> _hubContext;
     private readonly SqlGraderService _sqlGrader;
     private readonly DockerCodeRunner _dockerRunner;
+    private readonly IAiGraderService _aiGrader;
     private readonly ILogger<SubmissionWorker> _logger;
     // Chấm song song tối đa 4 bài cùng lúc để chịu tải cuối giờ thi
     private readonly SemaphoreSlim _concurrency = new(4, 4);
@@ -26,6 +28,7 @@ public class SubmissionWorker : BackgroundService
         IHubContext<GradingHub> hubContext,
         SqlGraderService sqlGrader,
         DockerCodeRunner dockerRunner,
+        IAiGraderService aiGrader,
         ILogger<SubmissionWorker> logger)
     {
         _queue = queue;
@@ -33,6 +36,7 @@ public class SubmissionWorker : BackgroundService
         _hubContext = hubContext;
         _sqlGrader = sqlGrader;
         _dockerRunner = dockerRunner;
+        _aiGrader = aiGrader;
         _logger = logger;
     }
 
@@ -151,11 +155,23 @@ public class SubmissionWorker : BackgroundService
         }
         else
         {
-            // TODO: Gọi AI LLM chấm theo Question.RubricJson
-            await Task.Delay(500, ct);
+            var ai = await _aiGrader.GradeEssayAsync(new AiGradeRequest(
+                submission.Question.Content,
+                submission.Question.RubricJson,
+                submission.EssayAnswer ?? "",
+                submission.Question.MaxScore), ct);
+
             submission.Status = SubmissionStatus.AiGradedPendingReview;
-            submission.Score = submission.Question.MaxScore * 0.8m;
-            submission.AiFeedbackJson = """{"summary":"Đáp án đúng ý chính, chờ giáo viên duyệt."}""";
+            submission.OriginalScore = ai.SuggestedScore;
+            submission.Score = ai.SuggestedScore;
+            submission.AiFeedbackJson = JsonSerializer.Serialize(new
+            {
+                summary = ai.Summary,
+                modelVersion = ai.ModelVersion,
+                promptUsed = ai.PromptUsed,
+                rubric = submission.Question.RubricJson,
+                suggestedScore = ai.SuggestedScore
+            });
         }
 
         await db.SaveChangesAsync(ct);

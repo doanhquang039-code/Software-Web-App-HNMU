@@ -1,122 +1,60 @@
-import { useState } from 'react'
-import heroImg from './assets/hero.png'
-import reactLogo from './assets/react.svg'
-import viteLogo from './assets/vite.svg'
-import './App.css'
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import SidebarLayout from './components/SidebarLayout';
+import HomePage from './pages/HomePage';
+import LoginPage from './pages/LoginPage';
+import RegisterPage from './pages/RegisterPage';
+import OAuthCallbackPage from './pages/OAuthCallbackPage';
+import ExamListPage from './pages/ExamListPage';
+import TakeExamPage from './pages/TakeExamPage';
+import TeacherReviewPage from './pages/TeacherReviewPage';
+import AdminPage from './pages/AdminPage';
+import CreateExamPage from './pages/CreateExamPage';
+import ClassroomsPage from './pages/ClassroomsPage';
+import QuestionBankPage from './pages/QuestionBankPage';
+import PracticePage from './pages/PracticePage';
+import SubmissionsHistoryPage from './pages/SubmissionsHistoryPage';
+import RoadmapPage from './pages/RoadmapPage';
+import SettingsPage from './pages/SettingsPage';
+import TeacherGradingPage from './pages/TeacherGradingPage';
+import ScoreboardPage from './pages/ScoreboardPage';
+import { getToken, getUser } from './utils/auth';
+import { I18nProvider } from './utils/i18n';
 
-function App() {
-  const [count, setCount] = useState(0)
-
-  return (
-    <>
-      <section id="center">
-        <div className="hero">
-          <img src={heroImg} className="base" width="170" height="179" alt="" />
-          <img src={reactLogo} className="framework" alt="React logo" />
-          <img src={viteLogo} className="vite" alt="Vite logo" />
-        </div>
-        <div>
-          <h1>Get started</h1>
-          <p>
-            Edit <code>src/App.tsx</code> and save to test <code>HMR</code>
-          </p>
-        </div>
-        <button
-          type="button"
-          className="counter"
-          onClick={() => setCount((count) => count + 1)}
-        >
-          Count is {count}
-        </button>
-      </section>
-
-      <div className="ticks"></div>
-
-      <section id="next-steps">
-        <div id="docs">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#documentation-icon"></use>
-          </svg>
-          <h2>Documentation</h2>
-          <p>Your questions, answered</p>
-          <ul>
-            <li>
-              <a href="https://vite.dev/" target="_blank">
-                <img className="logo" src={viteLogo} alt="" />
-                Explore Vite
-              </a>
-            </li>
-            <li>
-              <a href="https://react.dev/" target="_blank">
-                <img className="button-icon" src={reactLogo} alt="" />
-                Learn more
-              </a>
-            </li>
-          </ul>
-        </div>
-        <div id="social">
-          <svg className="icon" role="presentation" aria-hidden="true">
-            <use href="/icons.svg#social-icon"></use>
-          </svg>
-          <h2>Connect with us</h2>
-          <p>Join the Vite community</p>
-          <ul>
-            <li>
-              <a href="https://github.com/vitejs/vite" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#github-icon"></use>
-                </svg>
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a href="https://chat.vite.dev/" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#discord-icon"></use>
-                </svg>
-                Discord
-              </a>
-            </li>
-            <li>
-              <a href="https://x.com/vite_js" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#x-icon"></use>
-                </svg>
-                X.com
-              </a>
-            </li>
-            <li>
-              <a href="https://bsky.app/profile/vite.dev" target="_blank">
-                <svg
-                  className="button-icon"
-                  role="presentation"
-                  aria-hidden="true"
-                >
-                  <use href="/icons.svg#bluesky-icon"></use>
-                </svg>
-                Bluesky
-              </a>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <div className="ticks"></div>
-      <section id="spacer"></section>
-    </>
-  )
+function PrivateRoute({ children, roles }: { children: React.ReactNode; roles?: string[] }) {
+  const token = getToken();
+  if (!token) return <Navigate to="/login" replace />;
+  if (roles) {
+    const user = getUser();
+    if (!user || !roles.includes(user.role)) return <Navigate to="/exams" replace />;
+  }
+  return <>{children}</>;
 }
 
-export default App
+export default function App() {
+  return (
+    <I18nProvider>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/register" element={<RegisterPage />} />
+          <Route path="/auth/callback" element={<OAuthCallbackPage />} />
+          <Route path="/" element={<SidebarLayout><HomePage /></SidebarLayout>} />
+          <Route path="/exams" element={<PrivateRoute><SidebarLayout><ExamListPage /></SidebarLayout></PrivateRoute>} />
+          <Route path="/practice" element={<PrivateRoute><SidebarLayout><PracticePage /></SidebarLayout></PrivateRoute>} />
+          <Route path="/roadmap" element={<PrivateRoute><SidebarLayout><RoadmapPage /></SidebarLayout></PrivateRoute>} />
+          <Route path="/history" element={<PrivateRoute><SidebarLayout><SubmissionsHistoryPage /></SidebarLayout></PrivateRoute>} />
+          <Route path="/classrooms" element={<PrivateRoute><SidebarLayout><ClassroomsPage /></SidebarLayout></PrivateRoute>} />
+          <Route path="/settings" element={<PrivateRoute><SidebarLayout><SettingsPage /></SidebarLayout></PrivateRoute>} />
+          <Route path="/bank" element={<PrivateRoute roles={['Teacher','Admin']}><SidebarLayout><QuestionBankPage /></SidebarLayout></PrivateRoute>} />
+          <Route path="/exams/:id/take" element={<PrivateRoute><SidebarLayout><TakeExamPage /></SidebarLayout></PrivateRoute>} />
+          <Route path="/exams/:id/scoreboard" element={<PrivateRoute><SidebarLayout><ScoreboardPage /></SidebarLayout></PrivateRoute>} />
+          <Route path="/exams/create" element={<PrivateRoute roles={['Teacher','Admin']}><SidebarLayout><CreateExamPage /></SidebarLayout></PrivateRoute>} />
+          <Route path="/teacher/reviews" element={<PrivateRoute roles={['Teacher','Admin']}><SidebarLayout><TeacherReviewPage /></SidebarLayout></PrivateRoute>} />
+          <Route path="/teacher/grading" element={<PrivateRoute roles={['Teacher','Admin']}><SidebarLayout><TeacherGradingPage /></SidebarLayout></PrivateRoute>} />
+          <Route path="/admin" element={<PrivateRoute roles={['Admin']}><SidebarLayout><AdminPage /></SidebarLayout></PrivateRoute>} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </BrowserRouter>
+    </I18nProvider>
+  );
+}

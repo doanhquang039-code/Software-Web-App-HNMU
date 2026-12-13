@@ -1,0 +1,21 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+*.cache
+TestResults/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Secrets & Env
+.env
+appsettings.Development.json
+appsettings.Local.json
+
+# Runtime storage & logs
+storage/
+*.log
+

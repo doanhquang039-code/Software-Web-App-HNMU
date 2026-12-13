@@ -26,10 +26,36 @@ public class TeacherReviewController : ControllerBase
                 s.Id,
                 s.QuestionId,
                 QuestionTitle = s.Question.Title,
+                MaxScore = s.Question.MaxScore,
                 s.StudentId,
                 s.EssayAnswer,
+                OriginalAiScore = s.OriginalScore ?? s.Score,
                 SuggestedScore = s.Score,
                 s.AiFeedbackJson,
+                s.SubmittedAt
+            })
+            .ToListAsync(ct);
+
+        return Ok(list);
+    }
+
+    // So sánh điểm AI gợi ý vs Điểm giáo viên đã duyệt
+    [HttpGet("comparison")]
+    public async Task<IActionResult> GetAiVsTeacherComparison(CancellationToken ct)
+    {
+        var list = await _db.Submissions
+            .AsNoTracking()
+            .Where(s => s.IsApprovedByTeacher && s.Question.Type == QuestionType.Essay)
+            .OrderByDescending(s => s.SubmittedAt)
+            .Take(50)
+            .Select(s => new
+            {
+                s.Id,
+                QuestionTitle = s.Question.Title,
+                s.StudentId,
+                AiScore = s.OriginalScore,
+                TeacherScore = s.Score,
+                Diff = (s.Score ?? 0m) - (s.OriginalScore ?? 0m),
                 s.SubmittedAt
             })
             .ToListAsync(ct);
@@ -50,12 +76,13 @@ public class TeacherReviewController : ControllerBase
         if (req.FinalScore < 0 || req.FinalScore > submission.Question.MaxScore)
             return BadRequest($"Điểm phải nằm trong khoảng 0 đến {submission.Question.MaxScore}.");
 
+        submission.OriginalScore ??= submission.Score;
         submission.Score = req.FinalScore;
         submission.IsApprovedByTeacher = true;
         submission.Status = SubmissionStatus.Completed;
 
         await _db.SaveChangesAsync(ct);
-        return Ok(new { submission.Id, submission.Score, Status = submission.Status.ToString(), submission.IsApprovedByTeacher });
+        return Ok(new { submission.Id, submission.OriginalScore, submission.Score, Status = submission.Status.ToString(), submission.IsApprovedByTeacher });
     }
 }
 

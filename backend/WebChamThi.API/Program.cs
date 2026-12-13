@@ -10,6 +10,7 @@ using Microsoft.IdentityModel.Tokens;
 using WebChamThi.API.Data;
 using WebChamThi.API.Hubs;
 using WebChamThi.API.Services;
+using WebChamThi.API.Services.AI;
 using WebChamThi.API.Services.Grading;
 using WebChamThi.API.Services.Storage;
 using WebChamThi.API.Workers;
@@ -26,6 +27,7 @@ builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
 
 builder.Services.AddControllers();
+builder.Services.AddHttpClient();
 builder.Services.AddSignalR();
 builder.Services.AddHealthChecks();
 
@@ -80,6 +82,7 @@ builder.Services.AddSingleton<TestCaseStorageService>();
 builder.Services.AddSingleton<PlagiarismService>();
 builder.Services.AddSingleton<SqlGraderService>();
 builder.Services.AddSingleton<DockerCodeRunner>();
+builder.Services.AddSingleton<IAiGraderService, AiGraderService>();
 builder.Services.AddHostedService<SubmissionWorker>();
 
 builder.Services.AddAuthentication(options =>
@@ -157,6 +160,21 @@ if (app.Environment.IsDevelopment())
 {
     app.MapOpenApi();
 }
+
+// Xử lý lỗi thống nhất toàn cục
+app.UseExceptionHandler(errApp =>
+{
+    errApp.Run(async context =>
+    {
+        context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+        context.Response.ContentType = "application/json; charset=utf-8";
+        await context.Response.WriteAsJsonAsync(new
+        {
+            error = "Đã xảy ra lỗi hệ thống. Vui lòng thử lại sau.",
+            traceId = context.TraceIdentifier
+        });
+    });
+});
 
 // Đọc IP thật từ Nginx / Load Balancer (X-Forwarded-For, X-Forwarded-Proto)
 app.UseForwardedHeaders(new ForwardedHeadersOptions

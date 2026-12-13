@@ -1,0 +1,45 @@
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: webchamthi-sqlserver
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "${SA_PASSWORD:-WebChamThi@2026!}"
+    ports:
+      - "1433:1433"
+    volumes:
+      - sqlserver_data:/var/opt/mssql
+    healthcheck:
+      test: /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$${SA_PASSWORD:-WebChamThi@2026!}" -C -Q "SELECT 1" || exit 1
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: backend/WebChamThi.API/Dockerfile
+    container_name: webchamthi-api
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+    ports:
+      - "5050:5050"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__DefaultConnection: "Server=sqlserver;Database=WebChamThiDb;User Id=sa;Password=${SA_PASSWORD:-WebChamThi@2026!};TrustServerCertificate=True;"
+      Jwt__Key: "${JWT_KEY:-WebChamThi_ChangeMeInProduction_32CharsMinimum!}"
+      Authentication__Google__ClientId: "${GOOGLE_CLIENT_ID:-}"
+      Authentication__Google__ClientSecret: "${GOOGLE_CLIENT_SECRET:-}"
+      Authentication__Microsoft__ClientId: "${MICROSOFT_CLIENT_ID:-}"
+      Authentication__Microsoft__ClientSecret: "${MICROSOFT_CLIENT_SECRET:-}"
+      AiGrader__Provider: "${AI_PROVIDER:-Mock}"
+      AiGrader__ApiKey: "${AI_API_KEY:-}"
+      AiGrader__Model: "${AI_MODEL:-gemini-2.5-flash}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./storage:/app/storage
+
+volumes:
+  sqlserver_data:
+
