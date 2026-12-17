@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import api from '../utils/api';
+import { getUser } from '../utils/auth';
 
 interface BankQuestion {
   id: number;
@@ -31,6 +32,8 @@ const emptyTc = (isHidden = false): TestCaseForm => ({
 });
 
 export default function QuestionBankPage() {
+  const user = getUser();
+  const canModify = user?.role === 'Teacher' || user?.role === 'Admin';
   const [list, setList] = useState<BankQuestion[]>([]);
   const [subjects, setSubjects] = useState<{ id: number; code: string; name: string }[]>([]);
   const [filterDiff, setFilterDiff] = useState('');
@@ -129,11 +132,102 @@ export default function QuestionBankPage() {
   const diffBadge = (d: string) =>
     d === 'Easy' ? 'badge-green' : d === 'Medium' ? 'badge-yellow' : 'badge-red';
 
+  const downloadSampleCsv = () => {
+    const csv = '\uFEFFTitle,Content,Difficulty,Tags,MaxScore,AllowedLanguages,SampleInput,SampleOutput,HiddenInput,HiddenOutput\n'
+      + '"Tính tổng hai số","Nhập 2 số nguyên a, b và in ra a + b",Easy,"Basic,Math",10,"cpp,python","3 5","8","100 250","350"\n'
+      + '"Kiểm tra số nguyên tố","Nhập n, in YES nếu là số nguyên tố ngược lại NO",Medium,"Math,Loop",10,"cpp,python","7","YES","12","NO"\n';
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'mau-ngan-hang-cau-hoi.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const parseCsvLine = (line: string) => {
+    const out: string[] = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') { cur += '"'; i++; }
+        else inQuotes = !inQuotes;
+      } else if (ch === ',' && !inQuotes) {
+        out.push(cur); cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur);
+    return out.map(x => x.trim());
+  };
+
+  const handleBulkImportFile = async (file: File) => {
+    setMsg('');
+    const text = await file.text();
+    let payload: any[] = [];
+
+    if (file.name.toLowerCase().endsWith('.json')) {
+      const parsed = JSON.parse(text);
+      payload = Array.isArray(parsed) ? parsed : [parsed];
+    } else {
+      const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim().length > 0);
+      if (lines.length < 2) return alert('File CSV cần có dòng tiêu đề và ít nhất 1 dòng dữ liệu.');
+      for (let i = 1; i < lines.length; i++) {
+        const cols = parseCsvLine(lines[i]);
+        if (!cols[0]) continue;
+        const tcs: TestCaseForm[] = [];
+        if (cols[6] !== undefined || cols[7] !== undefined) {
+          tcs.push({ input: cols[6] || '', expectedOutput: cols[7] || '', isHidden: false, timeLimitMs: 2000, memoryLimitMb: 256, weight: 1 });
+        }
+        if (cols[8] !== undefined || cols[9] !== undefined) {
+          tcs.push({ input: cols[8] || '', expectedOutput: cols[9] || '', isHidden: true, timeLimitMs: 2000, memoryLimitMb: 256, weight: 1 });
+        }
+        payload.push({
+          title: cols[0],
+          content: cols[1] || cols[0],
+          subjectId: form.subjectId ? Number(form.subjectId) : null,
+          difficulty: cols[2] || 'Easy',
+          tags: cols[3] || 'General',
+          maxScore: Number(cols[4]) || 10,
+          allowedLanguages: cols[5] || 'cpp,python,sql',
+          testCases: tcs
+        });
+      }
+    }
+
+    if (payload.length === 0) return alert('Không đọc được câu hỏi nào từ file.');
+    const { data } = await api.post('/api/bank/import', payload);
+    setMsg(`📥 Đã import thành công ${data.importedCount} câu hỏi vào Ngân hàng!`);
+    load();
+  };
+
   return (
     <div>
-      <h2 className="page-title">🏦 Ngân hàng câu hỏi Code / SQL</h2>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem' }}>
+        <h2 className="page-title" style={{ marginBottom: 0 }}>🏦 Ngân hàng câu hỏi Code / SQL</h2>
+        {canModify && (
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={downloadSampleCsv}>
+              📄 Tải file mẫu CSV (Excel)
+            </button>
+            <label className="btn btn-primary btn-sm" style={{ cursor: 'pointer' }}>
+              📥 Import hàng loạt (CSV / JSON)
+              <input type="file" accept=".csv,.json" style={{ display: 'none' }}
+                onChange={async e => {
+                  const f = e.target.files?.[0];
+                  if (f) await handleBulkImportFile(f).catch(err => alert(err?.response?.data || 'Lỗi định dạng file import!'));
+                  e.target.value = '';
+                }} />
+            </label>
+          </div>
+        )}
+      </div>
       {msg && <div className="alert alert-info">{msg}</div>}
 
+      {canModify && (
       <div className="card" style={{ marginBottom: '1.5rem' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
           <h3 style={{ fontSize: '1rem' }}>
@@ -173,7 +267,7 @@ export default function QuestionBankPage() {
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1.2fr', gap: '0.65rem', marginBottom: '0.75rem' }}>
             <div>
               <label className="form-label">Ngôn ngữ cho phép</label>
-              <input className="form-input" placeholder="cpp,python,sql"
+              <input className="form-input" placeholder="cpp,python,sql,java,javascript"
                 value={form.allowedLanguages} onChange={e => setForm({ ...form, allowedLanguages: e.target.value })} />
             </div>
             <div>
@@ -240,6 +334,7 @@ export default function QuestionBankPage() {
           </button>
         </form>
       </div>
+      )}
 
       {/* Thanh lọc theo Môn học & Độ khó */}
       <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '1rem', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -276,9 +371,9 @@ export default function QuestionBankPage() {
                 <td style={{ padding: '0.55rem', color: '#64748b' }}>{q.allowedLanguages || '-'}</td>
                 <td style={{ padding: '0.55rem' }}>{q.testCaseCount} (v{q.testVersion})</td>
                 <td style={{ padding: '0.55rem', display: 'flex', gap: '0.35rem' }}>
-                  <button className="btn btn-secondary btn-sm" onClick={() => startEdit(q.id)}>✏️ Sửa</button>
+                  {canModify && <button className="btn btn-secondary btn-sm" onClick={() => startEdit(q.id)}>✏️ Sửa</button>}
                   <button className="btn btn-secondary btn-sm" onClick={() => rejudgeQuestion(q.id)}>🔄 Rejudge</button>
-                  <button className="btn btn-danger btn-sm" onClick={() => deleteQuestion(q.id)}>🗑️</button>
+                  {canModify && <button className="btn btn-danger btn-sm" onClick={() => deleteQuestion(q.id)}>🗑️</button>}
                 </td>
               </tr>
             ))}

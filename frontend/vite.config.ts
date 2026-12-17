@@ -15,5 +15,16 @@ export default defineConfig({
   build: {
     outDir: '../backend/WebChamThi.API/wwwroot',
     emptyOutDir: true,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'vendor-react', test: /node_modules[\\/](react|react-dom|react-router-dom)/ },
+            { name: 'vendor-editor', test: /node_modules[\\/]@monaco-editor/ },
+            { name: 'vendor-signalr', test: /node_modules[\\/]@microsoft[\\/]signalr/ },
+          ]
+        }
+      }
+    }
   }
 })

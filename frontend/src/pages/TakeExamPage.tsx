@@ -7,11 +7,18 @@ import { getToken, getUser } from '../utils/auth';
 import SubmissionDetailsBox from '../components/SubmissionDetailsBox';
 
 const LANGS = ['cpp', 'python', 'sql', 'java', 'javascript'];
+const LANG_LABELS: Record<string, string> = {
+  cpp: 'C++ (g++ 17)',
+  python: 'Python 3.12',
+  sql: 'SQL (SQLite)',
+  java: 'Java 21',
+  javascript: 'JavaScript (Node 20)'
+};
 
 interface TestCase { id: number; input: string; expectedOutput: string; }
 interface Question {
   id: number; title: string; content: string; type: string;
-  maxScore: number; optionsJson?: string; sampleTestCases: TestCase[];
+  maxScore: number; allowedLanguages?: string; optionsJson?: string; sampleTestCases: TestCase[];
 }
 interface SubmissionResult {
   status: string; score: number | null; queuePosition?: number;
@@ -35,6 +42,17 @@ export default function TakeExamPage() {
   const [tabSwitches, setTabSwitches] = useState(0);
   const [isLocked, setIsLocked] = useState(false);
   const lastLogRef = useRef<number>(0);
+  const telemetryRef = useRef({
+    totalKeystrokes: 0,
+    backspaceCount: 0,
+    burstInserts: 0,
+    startedAt: 0
+  });
+  const prevCodeLenRef = useRef<number>(0);
+
+  useEffect(() => {
+    telemetryRef.current.startedAt = Date.now();
+  }, []);
   const user = getUser();
   const hubRef = useRef<signalR.HubConnection | null>(null);
 
@@ -62,11 +80,14 @@ export default function TakeExamPage() {
   }, [id]);
 
   // Đồng hồ đếm ngược
+  const isTimerRunning = secondsLeft !== null && secondsLeft > 0;
   useEffect(() => {
-    if (secondsLeft === null || secondsLeft <= 0) return;
-    const timer = setInterval(() => setSecondsLeft(s => (s && s > 0 ? s - 1 : 0)), 1000);
+    if (!isTimerRunning) return;
+    const timer = setInterval(() => {
+      setSecondsLeft(s => (s && s > 0 ? s - 1 : 0));
+    }, 1000);
     return () => clearInterval(timer);
-  }, [secondsLeft !== null]);
+  }, [isTimerRunning]);
 
   // Chống gian lận khi thi chính thức: bắt chuyển tab, Alt+Tab, thoát Fullscreen, chặn Paste
   useEffect(() => {
@@ -92,16 +113,22 @@ export default function TakeExamPage() {
       e.preventDefault();
       recordEvent('PasteAttempt', 'Cố gắng dán nội dung trong lúc thi');
     };
+    const onDrop = (e: DragEvent) => {
+      e.preventDefault();
+      recordEvent('DropAttempt', 'Cố gắng kéo thả văn bản vào bài thi');
+    };
 
     document.addEventListener('visibilitychange', onVis);
     window.addEventListener('blur', onBlur);
     document.addEventListener('fullscreenchange', onFs);
     document.addEventListener('paste', onPaste);
+    document.addEventListener('drop', onDrop);
     return () => {
       document.removeEventListener('visibilitychange', onVis);
       window.removeEventListener('blur', onBlur);
       document.removeEventListener('fullscreenchange', onFs);
       document.removeEventListener('paste', onPaste);
+      document.removeEventListener('drop', onDrop);
     };
   }, [isPractice, id]);
 
@@ -110,7 +137,16 @@ export default function TakeExamPage() {
     setSubmitting(true);
     try {
       const payload: any = { questionId: q.id, studentId: Number(user?.id) };
-      if (q.type === 'Code') { payload.language = lang; payload.sourceCode = code; }
+      if (q.type === 'Code') {
+        payload.language = activeLang;
+        payload.sourceCode = code;
+        payload.telemetry = {
+          totalKeystrokes: telemetryRef.current.totalKeystrokes,
+          backspaceCount: telemetryRef.current.backspaceCount,
+          burstInserts: telemetryRef.current.burstInserts,
+          elapsedSeconds: Math.max(1, Math.round((Date.now() - telemetryRef.current.startedAt) / 1000))
+        };
+      }
       else if (q.type === 'Essay') { payload.essayAnswer = essayAnswer; }
       else { payload.essayAnswer = mcqAnswer; }
 
@@ -123,6 +159,11 @@ export default function TakeExamPage() {
   };
 
   const q = questions[current];
+  const allowedLangs = q?.allowedLanguages
+    ? q.allowedLanguages.split(',').map(s => s.trim().toLowerCase()).filter(s => LANGS.includes(s))
+    : [];
+  const availableLangs = allowedLangs.length > 0 ? allowedLangs : LANGS;
+  const activeLang = availableLangs.includes(lang) ? lang : availableLangs[0];
   const statusBadge = (s: string) => {
     const map: Record<string, string> = {
       Pending: 'badge-gray', Grading: 'badge-blue', Accepted: 'badge-green',
@@ -195,11 +236,11 @@ export default function TakeExamPage() {
                 <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.75rem', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
                   <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
                     <label className="form-label" style={{ margin: 0 }}>Ngôn ngữ:</label>
-                    <select className="form-select" style={{ width: 'auto' }} value={lang} onChange={e => setLang(e.target.value)}>
-                      {LANGS.map(l => <option key={l} value={l}>{l}</option>)}
+                    <select className="form-select" style={{ width: 'auto' }} value={activeLang} onChange={e => setLang(e.target.value)}>
+                      {availableLangs.map(l => <option key={l} value={l}>{LANG_LABELS[l] || l}</option>)}
                     </select>
                   </div>
-                  {!isPractice && (
+                  {isPractice && (
                     <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
                       📁 Tải file code lên (tối đa 1GB)
                       <input type="file" accept=".cpp,.cc,.py,.sql,.java,.js,.txt" style={{ display: 'none' }}
@@ -208,14 +249,18 @@ export default function TakeExamPage() {
                           if (!file) return;
                           if (file.size > 1024 * 1024 * 1024) return alert('File vượt quá 1GB!');
                           const ext = file.name.split('.').pop()?.toLowerCase();
-                          if (ext === 'py') setLang('python');
-                          else if (ext === 'sql') setLang('sql');
-                          else if (ext === 'cpp') setLang('cpp');
+                          const detected = ext === 'py' ? 'python'
+                            : ext === 'sql' ? 'sql'
+                            : ext === 'java' ? 'java'
+                            : ext === 'js' ? 'javascript'
+                            : ext === 'cpp' || ext === 'cc' ? 'cpp'
+                            : activeLang;
+                          setLang(detected);
                           if (file.size <= 2 * 1024 * 1024) setCode(await file.text());
                           else {
                             const fd = new FormData();
                             fd.append('QuestionId', String(q.id));
-                            fd.append('Language', ext === 'py' ? 'python' : ext === 'sql' ? 'sql' : 'cpp');
+                            fd.append('Language', detected);
                             fd.append('File', file);
                             const { data } = await api.post('/api/submissions/upload', fd);
                             await hubRef.current?.invoke('JoinSubmissionGroup', data.id);
@@ -226,8 +271,21 @@ export default function TakeExamPage() {
                     </label>
                   )}
                 </div>
-                <Editor height="350px" theme="vs-dark" language={lang === 'cpp' ? 'cpp' : lang}
-                  value={code} onChange={v => setCode(v || '')}
+                <Editor height="350px" theme="vs-dark" language={activeLang}
+                  value={code}
+                  onChange={v => {
+                    const next = v || '';
+                    const diff = next.length - prevCodeLenRef.current;
+                    if (diff > 35) {
+                      telemetryRef.current.burstInserts += 1;
+                    } else if (diff > 0) {
+                      telemetryRef.current.totalKeystrokes += diff;
+                    } else if (diff < 0) {
+                      telemetryRef.current.backspaceCount += 1;
+                    }
+                    prevCodeLenRef.current = next.length;
+                    setCode(next);
+                  }}
                   options={{ fontSize: 14, minimap: { enabled: false } }} />
                 {q.sampleTestCases.length > 0 && (
                   <div style={{ marginTop: '1rem' }}>

@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import api from '../utils/api';
+import { getUser } from '../utils/auth';
+import SubmissionDetailsBox from '../components/SubmissionDetailsBox';
 
 interface ExamItem { id: number; title: string; }
 interface ResultRow {
   id: number; questionId: number; studentId: number; studentName: string;
   questionTitle: string; status: string; score: number | null;
-  executionTimeMs?: number; submittedAt: string;
+  executionTimeMs?: number; submittedAt: string; aiWarning?: string | null;
 }
 interface PlagiarismPair {
   submissionA: number; studentA: number;
@@ -20,8 +22,48 @@ interface ProctorItem {
   id: number; studentId: number; studentName: string;
   eventType: string; details?: string; ipAddress?: string; createdAt: string;
 }
+interface SubmissionDetail {
+  id: number;
+  questionId: number;
+  questionTitle: string;
+  questionType: string;
+  maxScore: number;
+  studentId: number;
+  studentName: string;
+  studentUsername: string;
+  language?: string;
+  sourceCode?: string;
+  essayAnswer?: string;
+  status: string;
+  originalScore?: number | null;
+  score: number | null;
+  executionTimeMs?: number;
+  testVersionUsed: number;
+  submittedAt: string;
+  proctorViolationCount: number;
+  aiWarnings: { details: string; createdAt: string }[];
+}
+interface PlagiarismCompareItem {
+  id: number;
+  studentId: number;
+  studentName: string;
+  studentUsername: string;
+  language?: string;
+  status: string;
+  score: number | null;
+  submittedAt: string;
+  sourceCode: string;
+}
+interface PlagiarismCompare {
+  similarityPercent: number;
+  questionTitle: string;
+  submissionA: PlagiarismCompareItem;
+  submissionB: PlagiarismCompareItem;
+}
 
 export default function TeacherGradingPage() {
+  const user = getUser();
+  const canFinalizeScore = user?.role === 'Teacher' || user?.role === 'Admin';
   const [tab, setTab] = useState<'results' | 'plagiarism' | 'proctor' | 'audit'>('results');
   const [exams, setExams] = useState<ExamItem[]>([]);
   const [selectedExamId, setSelectedExamId] = useState<string>('');
@@ -33,6 +75,12 @@ export default function TeacherGradingPage() {
   const [pairs, setPairs] = useState<PlagiarismPair[]>([]);
   const [logs, setLogs] = useState<AuditItem[]>([]);
   const [msg, setMsg] = useState('');
+
+  // Modals: Xem bài làm & So sánh đạo văn
+  const [viewingSub, setViewingSub] = useState<SubmissionDetail | null>(null);
+  const [loadingSub, setLoadingSub] = useState(false);
+  const [comparing, setComparing] = useState<PlagiarismCompare | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   useEffect(() => {
     api.get('/api/exams').then(r => {
@@ -54,6 +102,38 @@ export default function TeacherGradingPage() {
       api.get('/api/teacher/grading/audit-logs').then(r => setLogs(r.data));
     }
   }, [tab, selectedExamId]);
+
+  const openSubmissionModal = async (subId: number) => {
+    setLoadingSub(true);
+    setCopiedCode(false);
+    try {
+      const { data } = await api.get(`/api/teacher/grading/submissions/${subId}`);
+      setViewingSub(data);
+    } catch (ex: any) {
+      alert(ex?.response?.data || 'Không tải được chi tiết bài làm.');
+    } finally {
+      setLoadingSub(false);
+    }
+  };
+
+  const openPlagiarismCompare = async (pair: PlagiarismPair) => {
+    try {
+      const { data } = await api.get(
+        `/api/teacher/grading/plagiarism/compare?submissionA=${pair.submissionA}&submissionB=${pair.submissionB}`
+      );
+      setComparing(data);
+    } catch (ex: any) {
+      alert(ex?.response?.data || 'Không thể so sánh 2 bài nộp này.');
+    }
+  };
+
+  const copySource = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 1800);
+    } catch { /* ignore */ }
+  };
 
   const overrideScore = async (subId: number) => {
     const val = prompt('Nhập điểm mới:');
@@ -80,9 +160,9 @@ export default function TeacherGradingPage() {
   };
 
   const exportCsv = () => {
-    const header = 'SubmissionId,StudentId,StudentName,Question,Status,Score,TimeMs,SubmittedAt\n';
+    const header = 'SubmissionId,StudentId,StudentName,Question,Status,Score,TimeMs,SubmittedAt,AiWarning\n';
     const rows = results.map(r =>
-      `${r.id},${r.studentId},"${r.studentName}","${r.questionTitle}",${r.status},${r.score ?? ''},${r.executionTimeMs ?? ''},${r.submittedAt}`
+      `${r.id},${r.studentId},"${r.studentName}","${r.questionTitle}",${r.status},${r.score ?? ''},${r.executionTimeMs ?? ''},${r.submittedAt},"${(r.aiWarning || '').replace(/"/g, '""')}"`
     ).join('\n');
     const blob = new Blob(['\uFEFF' + header + rows], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -92,6 +172,14 @@ export default function TeacherGradingPage() {
     a.click();
     URL.revokeObjectURL(url);
   };
+
+  const scoredResults = results.filter(r => r.score !== null && r.score !== undefined);
+  const avgScore = scoredResults.length > 0
+    ? (scoredResults.reduce((sum, r) => sum + (r.score ?? 0), 0) / scoredResults.length).toFixed(2)
+    : '0.00';
+  const passCount = scoredResults.filter(r => (r.score ?? 0) >= 5).length;
+  const passRate = scoredResults.length > 0 ? Math.round((passCount / scoredResults.length) * 100) : 0;
+  const aiFlaggedCount = results.filter(r => !!r.aiWarning).length;
 
   const checkPlagiarism = async () => {
     if (!selectedQId) return;
@@ -125,49 +213,109 @@ export default function TeacherGradingPage() {
             <select className="form-select" style={{ maxWidth: 340 }} value={selectedExamId} onChange={e => setSelectedExamId(e.target.value)}>
               {exams.map(e => <option key={e.id} value={e.id}>{e.title}</option>)}
             </select>
-            <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <button className="btn btn-primary btn-sm" onClick={() => publishScores(true)}>📢 Công bố điểm</button>
-              <button className="btn btn-secondary btn-sm" onClick={() => publishScores(false)}>🔒 Ẩn điểm</button>
+            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              {canFinalizeScore && (
+                <>
+                  <button className="btn btn-primary btn-sm" onClick={() => publishScores(true)}>📢 Công bố điểm</button>
+                  <button className="btn btn-secondary btn-sm" onClick={() => publishScores(false)}>🔒 Ẩn điểm</button>
+                </>
+              )}
               <button className="btn btn-success btn-sm" onClick={exportCsv} disabled={results.length === 0}>
                 📥 Xuất bảng điểm CSV
               </button>
             </div>
           </div>
 
+          {results.length > 0 && (
+            <div className="stat-grid" style={{ marginBottom: '1rem' }}>
+              <div className="stat-card">
+                <div className="stat-icon" style={{ background: '#eff6ff', color: '#2563eb' }}>📝</div>
+                <div>
+                  <div className="stat-val">{results.length}</div>
+                  <div className="stat-label">Tổng bài nộp</div>
+                </div>
+              </div>
+              <div className="stat-card">
+                <div className="stat-icon" style={{ background: '#dcfce7', color: '#16a34a' }}>📈</div>
+                <div>
+                  <div className="stat-val">{avgScore}</div>
+                  <div className="stat-label">Điểm trung bình</div>
+                </div>
+              </div>
+              <div className="stat-card">
+                <div className="stat-icon" style={{ background: '#f0fdfa', color: '#0d9488' }}>✅</div>
+                <div>
+                  <div className="stat-val">{passRate}%</div>
+                  <div className="stat-label">Tỷ lệ đạt (≥ 5.0đ)</div>
+                </div>
+              </div>
+              <div className="stat-card">
+                <div className="stat-icon" style={{ background: aiFlaggedCount > 0 ? '#fee2e2' : '#f1f5f9', color: aiFlaggedCount > 0 ? '#dc2626' : '#64748b' }}>🤖</div>
+                <div>
+                  <div className="stat-val">{aiFlaggedCount}</div>
+                  <div className="stat-label">Cảnh báo code AI</div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {results.length === 0 ? (
             <div style={{ color: '#64748b', textAlign: 'center', padding: '1.5rem' }}>Chưa có bài nộp nào trong kỳ thi này.</div>
           ) : (
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.86rem' }}>
-              <thead>
-                <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b' }}>
-                  <th style={{ padding: '0.55rem', textAlign: 'left' }}>Sinh viên</th>
-                  <th style={{ padding: '0.55rem', textAlign: 'left' }}>Câu hỏi</th>
-                  <th style={{ padding: '0.55rem', textAlign: 'left' }}>Trạng thái</th>
-                  <th style={{ padding: '0.55rem', textAlign: 'left' }}>Điểm</th>
-                  <th style={{ padding: '0.55rem', textAlign: 'left' }}>Thời gian</th>
-                  <th style={{ padding: '0.55rem', textAlign: 'left' }}>Thao tác</th>
-                </tr>
-              </thead>
-              <tbody>
-                {results.map(r => (
-                  <tr key={r.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                    <td style={{ padding: '0.55rem', fontWeight: 600 }}>{r.studentName} (#{r.studentId})</td>
-                    <td style={{ padding: '0.55rem' }}>{r.questionTitle}</td>
-                    <td style={{ padding: '0.55rem' }}>
-                      <span className={`badge ${r.status === 'Accepted' || r.status === 'Completed' ? 'badge-green' : 'badge-red'}`}>
-                        {r.status}
-                      </span>
-                    </td>
-                    <td style={{ padding: '0.55rem', fontWeight: 700 }}>{r.score ?? '-'}</td>
-                    <td style={{ padding: '0.55rem', color: '#64748b' }}>{r.executionTimeMs ?? '-'}ms</td>
-                    <td style={{ padding: '0.55rem', display: 'flex', gap: '0.4rem' }}>
-                      <button className="btn btn-secondary btn-sm" onClick={() => overrideScore(r.id)}>✏️ Sửa điểm</button>
-                      <button className="btn btn-secondary btn-sm" onClick={() => rejudgeQuestion(r.questionId)}>🔄 Rejudge</button>
-                    </td>
+            <div style={{ overflowX: 'auto' }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Sinh viên</th>
+                    <th>Câu hỏi</th>
+                    <th>Trạng thái</th>
+                    <th>Điểm</th>
+                    <th>Thời gian</th>
+                    <th>Cảnh báo AI</th>
+                    <th>Thao tác</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {results.map(r => (
+                    <tr key={r.id}>
+                      <td style={{ fontWeight: 600 }}>{r.studentName} (#{r.studentId})</td>
+                      <td>{r.questionTitle}</td>
+                      <td>
+                        <span className={`badge ${r.status === 'Accepted' || r.status === 'Completed' ? 'badge-green' : 'badge-red'}`}>
+                          {r.status}
+                        </span>
+                      </td>
+                      <td style={{ fontWeight: 700 }}>{r.score ?? '-'}</td>
+                      <td style={{ color: '#64748b' }}>{r.executionTimeMs ?? '-'}ms</td>
+                      <td>
+                        {r.aiWarning ? (
+                          <button
+                            type="button"
+                            className="badge badge-red"
+                            title={r.aiWarning}
+                            style={{ border: 'none', cursor: 'pointer' }}
+                            onClick={() => openSubmissionModal(r.id)}
+                          >
+                            ⚠️ Nghi vấn AI
+                          </button>
+                        ) : (
+                          <span className="badge badge-gray">Bình thường</span>
+                        )}
+                      </td>
+                      <td style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                        <button className="btn btn-primary btn-sm" onClick={() => openSubmissionModal(r.id)} disabled={loadingSub}>
+                          👁️ Xem bài làm
+                        </button>
+                        {canFinalizeScore && (
+                          <button className="btn btn-secondary btn-sm" onClick={() => overrideScore(r.id)}>✏️ Sửa điểm</button>
+                        )}
+                        <button className="btn btn-secondary btn-sm" onClick={() => rejudgeQuestion(r.questionId)}>🔄 Rejudge</button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
       )}
@@ -186,24 +334,32 @@ export default function TeacherGradingPage() {
           {pairs.length === 0 ? (
             <div style={{ color: '#64748b', fontSize: '0.9rem' }}>Không phát hiện cặp bài nộp nào vượt ngưỡng {threshold}%.</div>
           ) : (
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem' }}>
-              <thead>
-                <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b' }}>
-                  <th style={{ padding: '0.5rem', textAlign: 'left' }}>Bài nộp A (SV)</th>
-                  <th style={{ padding: '0.5rem', textAlign: 'left' }}>Bài nộp B (SV)</th>
-                  <th style={{ padding: '0.5rem', textAlign: 'left' }}>Độ tương đồng</th>
-                </tr>
-              </thead>
-              <tbody>
-                {pairs.map((p, i) => (
-                  <tr key={i} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                    <td style={{ padding: '0.5rem' }}>#{p.submissionA} (SV #{p.studentA})</td>
-                    <td style={{ padding: '0.5rem' }}>#{p.submissionB} (SV #{p.studentB})</td>
-                    <td style={{ padding: '0.5rem' }}><span className="badge badge-red">{p.similarityPercent}%</span></td>
+            <div style={{ overflowX: 'auto' }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Bài nộp A (SV)</th>
+                    <th>Bài nộp B (SV)</th>
+                    <th>Độ tương đồng</th>
+                    <th>Thao tác</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {pairs.map((p, i) => (
+                    <tr key={i}>
+                      <td>#{p.submissionA} (SV #{p.studentA})</td>
+                      <td>#{p.submissionB} (SV #{p.studentB})</td>
+                      <td><span className="badge badge-red">{p.similarityPercent}%</span></td>
+                      <td>
+                        <button className="btn btn-primary btn-sm" onClick={() => openPlagiarismCompare(p)}>
+                          🔍 So sánh code
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
       )}
@@ -218,28 +374,34 @@ export default function TeacherGradingPage() {
           {proctorLogs.length === 0 ? (
             <div style={{ color: '#64748b' }}>Chưa ghi nhận vi phạm nào trong kỳ thi này.</div>
           ) : (
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
-              <thead>
-                <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b' }}>
-                  <th style={{ padding: '0.5rem', textAlign: 'left' }}>Sinh viên</th>
-                  <th style={{ padding: '0.5rem', textAlign: 'left' }}>Loại vi phạm</th>
-                  <th style={{ padding: '0.5rem', textAlign: 'left' }}>Chi tiết</th>
-                  <th style={{ padding: '0.5rem', textAlign: 'left' }}>IP</th>
-                  <th style={{ padding: '0.5rem', textAlign: 'left' }}>Thời gian</th>
-                </tr>
-              </thead>
-              <tbody>
-                {proctorLogs.map(p => (
-                  <tr key={p.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                    <td style={{ padding: '0.5rem', fontWeight: 600 }}>{p.studentName} (#{p.studentId})</td>
-                    <td style={{ padding: '0.5rem' }}><span className="badge badge-red">{p.eventType}</span></td>
-                    <td style={{ padding: '0.5rem', color: '#475569' }}>{p.details || '-'}</td>
-                    <td style={{ padding: '0.5rem', color: '#64748b' }}>{p.ipAddress || '-'}</td>
-                    <td style={{ padding: '0.5rem', color: '#64748b' }}>{new Date(p.createdAt).toLocaleString('vi-VN')}</td>
+            <div style={{ overflowX: 'auto' }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Sinh viên</th>
+                    <th>Loại vi phạm</th>
+                    <th>Chi tiết</th>
+                    <th>IP</th>
+                    <th>Thời gian</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {proctorLogs.map(p => (
+                    <tr key={p.id}>
+                      <td style={{ fontWeight: 600 }}>{p.studentName} (#{p.studentId})</td>
+                      <td>
+                        <span className={`badge ${p.eventType === 'AiCodeSuspicion' ? 'badge-yellow' : 'badge-red'}`}>
+                          {p.eventType}
+                        </span>
+                      </td>
+                      <td style={{ color: '#475569' }}>{p.details || '-'}</td>
+                      <td style={{ color: '#64748b' }}>{p.ipAddress || '-'}</td>
+                      <td style={{ color: '#64748b' }}>{new Date(p.createdAt).toLocaleString('vi-VN')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
       )}
@@ -249,32 +411,132 @@ export default function TeacherGradingPage() {
           {logs.length === 0 ? (
             <div style={{ color: '#64748b' }}>Chưa có nhật ký thao tác nào.</div>
           ) : (
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
-              <thead>
-                <tr style={{ borderBottom: '1px solid #e2e8f0', color: '#64748b' }}>
-                  <th style={{ padding: '0.5rem', textAlign: 'left' }}>Người thực hiện</th>
-                  <th style={{ padding: '0.5rem', textAlign: 'left' }}>Hành động</th>
-                  <th style={{ padding: '0.5rem', textAlign: 'left' }}>Đối tượng</th>
-                  <th style={{ padding: '0.5rem', textAlign: 'left' }}>Chi tiết</th>
-                  <th style={{ padding: '0.5rem', textAlign: 'left' }}>Thời gian</th>
-                </tr>
-              </thead>
-              <tbody>
-                {logs.map(l => (
-                  <tr key={l.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                    <td style={{ padding: '0.5rem', fontWeight: 600 }}>{l.actor}</td>
-                    <td style={{ padding: '0.5rem' }}><span className="badge badge-blue">{l.action}</span></td>
-                    <td style={{ padding: '0.5rem' }}>{l.targetEntity} #{l.targetId}</td>
-                    <td style={{ padding: '0.5rem', color: '#475569' }}>{l.details}</td>
-                    <td style={{ padding: '0.5rem', color: '#64748b' }}>{new Date(l.createdAt).toLocaleString('vi-VN')}</td>
+            <div style={{ overflowX: 'auto' }}>
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Người thực hiện</th>
+                    <th>Hành động</th>
+                    <th>Đối tượng</th>
+                    <th>Chi tiết</th>
+                    <th>Thời gian</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {logs.map(l => (
+                    <tr key={l.id}>
+                      <td style={{ fontWeight: 600 }}>{l.actor}</td>
+                      <td><span className="badge badge-blue">{l.action}</span></td>
+                      <td>{l.targetEntity} #{l.targetId}</td>
+                      <td style={{ color: '#475569' }}>{l.details}</td>
+                      <td style={{ color: '#64748b' }}>{new Date(l.createdAt).toLocaleString('vi-VN')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
+        </div>
+      )}
+
+      {/* Modal 1: Xem chi tiết Source Code & Cảnh báo AI */}
+      {viewingSub && (
+        <div className="modal-backdrop" onClick={() => setViewingSub(null)}>
+          <div className="modal-dialog animate-fade-up" onClick={e => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <div style={{ fontWeight: 800, fontSize: '1.05rem', color: 'var(--text-primary)' }}>
+                  📄 Bài nộp #{viewingSub.id} — {viewingSub.questionTitle}
+                </div>
+                <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: 2 }}>
+                  SV: <strong>{viewingSub.studentName}</strong> ({viewingSub.studentUsername}) · Nộp lúc {new Date(viewingSub.submittedAt).toLocaleString('vi-VN')}
+                </div>
+              </div>
+              <button className="btn btn-secondary btn-sm" onClick={() => setViewingSub(null)}>✕ Đóng</button>
+            </div>
+            <div className="modal-body">
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '1rem', alignItems: 'center' }}>
+                <span className={`badge ${viewingSub.status === 'Accepted' || viewingSub.status === 'Completed' ? 'badge-green' : 'badge-red'}`}>
+                  {viewingSub.status}
+                </span>
+                {viewingSub.language && <span className="badge badge-blue mono">{viewingSub.language}</span>}
+                <span className="badge badge-teal">Điểm: {viewingSub.score ?? '-'} / {viewingSub.maxScore}</span>
+                {viewingSub.originalScore !== null && viewingSub.originalScore !== undefined && viewingSub.originalScore !== viewingSub.score && (
+                  <span className="badge badge-gray">Điểm gốc: {viewingSub.originalScore}</span>
+                )}
+                {viewingSub.executionTimeMs !== undefined && viewingSub.executionTimeMs !== null && (
+                  <span className="badge badge-gray">⏱ {viewingSub.executionTimeMs}ms</span>
+                )}
+                {viewingSub.proctorViolationCount > 0 && (
+                  <span className="badge badge-yellow">🚨 Vi phạm quy chế: {viewingSub.proctorViolationCount} lần</span>
+                )}
+              </div>
+
+              {viewingSub.aiWarnings && viewingSub.aiWarnings.length > 0 && (
+                <div className="alert alert-error" style={{ marginBottom: '1rem' }}>
+                  <div style={{ fontWeight: 700, marginBottom: '0.35rem' }}>🤖 Chi tiết Cảnh báo nghi vấn Code AI:</div>
+                  {viewingSub.aiWarnings.map((w, idx) => (
+                    <div key={idx} style={{ fontSize: '0.84rem', marginTop: 2 }}>
+                      • {w.details} <span style={{ opacity: 0.7 }}>({new Date(w.createdAt).toLocaleTimeString('vi-VN')})</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
+                <span style={{ fontWeight: 700, fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+                  {viewingSub.questionType === 'Essay' ? '📝 Nội dung bài tự luận:' : '💻 Source Code đã nộp:'}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => copySource(viewingSub.sourceCode || viewingSub.essayAnswer || '')}
+                >
+                  {copiedCode ? '✅ Đã copy' : '📋 Copy code'}
+                </button>
+              </div>
+              <pre className="code-viewer">{viewingSub.sourceCode || viewingSub.essayAnswer || '(Trống)'}</pre>
+
+              {viewingSub.questionType === 'Code' && (
+                <SubmissionDetailsBox submissionId={viewingSub.id} />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal 2: So sánh song song 2 bài nghi đạo văn */}
+      {comparing && (
+        <div className="modal-backdrop" onClick={() => setComparing(null)}>
+          <div className="modal-dialog animate-fade-up" style={{ maxWidth: 1120 }} onClick={e => e.stopPropagation()}>
+            <div className="modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                <span style={{ fontWeight: 800, fontSize: '1.05rem' }}>
+                  🕵️ So sánh đạo văn — {comparing.questionTitle}
+                </span>
+                <span className="badge badge-red">Tương đồng Token: {comparing.similarityPercent}%</span>
+              </div>
+              <button className="btn btn-secondary btn-sm" onClick={() => setComparing(null)}>✕ Đóng</button>
+            </div>
+            <div className="modal-body">
+              <div className="compare-grid">
+                {[comparing.submissionA, comparing.submissionB].map((sub, idx) => (
+                  <div key={sub.id} style={{ minWidth: 0 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem', flexWrap: 'wrap', gap: '0.4rem' }}>
+                      <div>
+                        <span className="badge badge-blue" style={{ marginRight: 6 }}>Bài {idx === 0 ? 'A' : 'B'} #{sub.id}</span>
+                        <strong>{sub.studentName}</strong> <span style={{ color: '#64748b', fontSize: '0.8rem' }}>({sub.studentUsername})</span>
+                      </div>
+                      <span className="badge badge-gray mono">{sub.language || '-'} · {sub.score ?? '-'}đ</span>
+                    </div>
+                    <pre className="code-viewer" style={{ maxHeight: 450 }}>{sub.sourceCode || '(Trống)'}</pre>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>
   );
 }
-

@@ -15,7 +15,7 @@ export default function OAuthCallbackPage() {
     } else {
       navigate('/login');
     }
-  }, []);
+  }, [params, navigate]);
 
   return <div style={{ padding: '2rem', textAlign: 'center' }}>Đang xử lý đăng nhập... <span className="spinner" /></div>;
 }

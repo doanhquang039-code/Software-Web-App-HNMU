@@ -1,14 +1,17 @@
 import { useState, useEffect } from 'react';
 import api from '../utils/api';
+import { useI18n } from '../utils/i18n';
 
 interface Subject { id: number; code: string; name: string; }
 interface User { id: number; username: string; fullName: string; email: string; role: string; }
 
 export default function AdminPage() {
+  const { t } = useI18n();
   const [tab, setTab] = useState<'subjects' | 'users'>('subjects');
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [users, setUsers] = useState<User[]>([]);
   const [subForm, setSubForm] = useState({ code: '', name: '' });
+  const [userSearch, setUserSearch] = useState('');
   const [msg, setMsg] = useState('');
 
   useEffect(() => {
@@ -19,7 +22,7 @@ export default function AdminPage() {
   const addSubject = async (e: React.FormEvent) => {
     e.preventDefault();
     await api.post('/api/admin/subjects', subForm);
-    setMsg('Đã thêm môn học!');
+    setMsg(t('adminSubjectAdded'));
     setSubForm({ code: '', name: '' });
     api.get('/api/admin/subjects').then(r => setSubjects(r.data));
   };
@@ -27,16 +30,28 @@ export default function AdminPage() {
   const changeRole = async (userId: number, role: string) => {
     await api.put(`/api/admin/users/${userId}/role`, { role });
     setUsers(prev => prev.map(u => u.id === userId ? { ...u, role } : u));
+    setMsg(`${t('adminRoleUpdated')} #${userId} → ${role}`);
+  };
+
+  const filteredUsers = users.filter(u =>
+    `${u.username} ${u.fullName} ${u.email} ${u.role}`.toLowerCase().includes(userSearch.toLowerCase())
+  );
+
+  const roleBadgeClass = (role: string) => {
+    if (role === 'Admin') return 'badge-purple';
+    if (role === 'Teacher') return 'badge-teal';
+    if (role === 'TeachingAssistant') return 'badge-yellow';
+    return 'badge-blue';
   };
 
   return (
     <div>
-      <h2 className="page-title">⚙️ Quản trị hệ thống</h2>
-      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.5rem' }}>
-        {(['subjects', 'users'] as const).map(t => (
-          <button key={t} className={`btn ${tab === t ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => { setTab(t); setMsg(''); }}>
-            {t === 'subjects' ? '📚 Môn học' : '👥 Người dùng'}
+      <h2 className="page-title">{t('adminTitle')}</h2>
+      <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.25rem' }}>
+        {(['subjects', 'users'] as const).map(item => (
+          <button key={item} className={`btn ${tab === item ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => { setTab(item); setMsg(''); }}>
+            {item === 'subjects' ? `${t('adminTabSubjects')} (${subjects.length})` : `${t('adminTabUsers')} (${users.length})`}
           </button>
         ))}
       </div>
@@ -46,27 +61,31 @@ export default function AdminPage() {
       {tab === 'subjects' && (
         <>
           <div className="card" style={{ marginBottom: '1rem' }}>
-            <h3 style={{ marginBottom: '1rem', fontSize: '1rem' }}>Thêm môn học</h3>
+            <h3 style={{ marginBottom: '0.85rem', fontSize: '1rem', fontWeight: 700 }}>{t('adminAddSubjectTitle')}</h3>
             <form onSubmit={addSubject} style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-              <input className="form-input" style={{ width: 120 }} placeholder="Mã (VD: IT101)"
+              <input className="form-input" style={{ width: 140 }} placeholder={t('adminSubjectCodePlaceholder')}
                 value={subForm.code} onChange={e => setSubForm({ ...subForm, code: e.target.value })} required />
-              <input className="form-input" style={{ flex: 1 }} placeholder="Tên môn học"
+              <input className="form-input" style={{ flex: 1, minWidth: 220 }} placeholder={t('adminSubjectNamePlaceholder')}
                 value={subForm.name} onChange={e => setSubForm({ ...subForm, name: e.target.value })} required />
-              <button type="submit" className="btn btn-primary">+ Thêm</button>
+              <button type="submit" className="btn btn-primary">{t('adminAddSubjectBtn')}</button>
             </form>
           </div>
-          <div className="card">
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.9rem' }}>
-              <thead><tr style={{ borderBottom: '1px solid #334155', color: '#64748b' }}>
-                <th style={{ padding: '0.5rem', textAlign: 'left' }}>Mã</th>
-                <th style={{ padding: '0.5rem', textAlign: 'left' }}>Tên môn</th>
-              </tr></thead>
-              <tbody>{subjects.map(s => (
-                <tr key={s.id} style={{ borderBottom: '1px solid #1e293b' }}>
-                  <td style={{ padding: '0.5rem' }}><span className="badge badge-blue">{s.code}</span></td>
-                  <td style={{ padding: '0.5rem' }}>{s.name}</td>
+          <div className="card" style={{ overflowX: 'auto', padding: 0 }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>{t('adminColCode')}</th>
+                  <th>{t('adminColSubjectName')}</th>
                 </tr>
-              ))}</tbody>
+              </thead>
+              <tbody>
+                {subjects.map(s => (
+                  <tr key={s.id}>
+                    <td><span className="badge badge-blue">{s.code}</span></td>
+                    <td style={{ fontWeight: 600 }}>{s.name}</td>
+                  </tr>
+                ))}
+              </tbody>
             </table>
           </div>
         </>
@@ -74,33 +93,50 @@ export default function AdminPage() {
 
       {tab === 'users' && (
         <div className="card">
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.875rem' }}>
-            <thead><tr style={{ borderBottom: '1px solid #334155', color: '#64748b' }}>
-              <th style={{ padding: '0.5rem', textAlign: 'left' }}>Tên đăng nhập</th>
-              <th style={{ padding: '0.5rem', textAlign: 'left' }}>Họ tên</th>
-              <th style={{ padding: '0.5rem', textAlign: 'left' }}>Email</th>
-              <th style={{ padding: '0.5rem', textAlign: 'left' }}>Role</th>
-            </tr></thead>
-            <tbody>{users.map(u => (
-              <tr key={u.id} style={{ borderBottom: '1px solid #1e293b' }}>
-                <td style={{ padding: '0.5rem' }}>{u.username}</td>
-                <td style={{ padding: '0.5rem' }}>{u.fullName}</td>
-                <td style={{ padding: '0.5rem', color: '#64748b' }}>{u.email}</td>
-                <td style={{ padding: '0.5rem' }}>
-                  <select className="form-select" style={{ width: 120, padding: '0.3rem 0.5rem', fontSize: '0.8rem' }}
-                    value={u.role} onChange={e => changeRole(u.id, e.target.value)}>
-                    <option>Student</option>
-                    <option>TeachingAssistant</option>
-                    <option>Teacher</option>
-                    <option>Admin</option>
-                  </select>
-                </td>
-              </tr>
-            ))}</tbody>
-          </table>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem' }}>
+            <div style={{ fontWeight: 700, fontSize: '0.95rem' }}>{t('adminUsersTitle')}</div>
+            <input
+              className="form-input"
+              style={{ maxWidth: 280 }}
+              placeholder={t('adminUserSearchPlaceholder')}
+              value={userSearch}
+              onChange={e => setUserSearch(e.target.value)}
+            />
+          </div>
+          <div style={{ overflowX: 'auto' }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>{t('adminColUsername')}</th>
+                  <th>{t('fullName')}</th>
+                  <th>Email</th>
+                  <th>{t('adminColCurrentRole')}</th>
+                  <th>{t('adminColChangeRole')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredUsers.map(u => (
+                  <tr key={u.id}>
+                    <td style={{ fontWeight: 600 }}>{u.username}</td>
+                    <td>{u.fullName || '-'}</td>
+                    <td style={{ color: 'var(--text-muted)' }}>{u.email || '-'}</td>
+                    <td><span className={`badge ${roleBadgeClass(u.role)}`}>{u.role}</span></td>
+                    <td>
+                      <select className="form-select" style={{ width: 155, padding: '0.35rem 0.6rem', fontSize: '0.82rem' }}
+                        value={u.role} onChange={e => changeRole(u.id, e.target.value)}>
+                        <option value="Student">Student</option>
+                        <option value="TeachingAssistant">TeachingAssistant</option>
+                        <option value="Teacher">Teacher</option>
+                        <option value="Admin">Admin</option>
+                      </select>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>
   );
 }
-

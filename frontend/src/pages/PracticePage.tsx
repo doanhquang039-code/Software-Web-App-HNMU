@@ -101,15 +101,31 @@ export default function PracticePage() {
     });
   }, [allProblems, selectedCategory, selectedTag]);
 
+  const STARTER: Record<string, string> = {
+    cpp: '#include <iostream>\nusing namespace std;\nint main() {\n    \n    return 0;\n}',
+    python: 'def main():\n    pass\n\nif __name__ == "__main__":\n    main()\n',
+    java: 'import java.util.*;\n\npublic class Main {\n    public static void main(String[] args) {\n        Scanner sc = new Scanner(System.in);\n        \n    }\n}\n',
+    javascript: 'const fs = require("fs");\nconst input = fs.readFileSync(0, "utf8").trim();\n\n',
+    sql: 'SELECT * FROM Students;\n'
+  };
+
+  const handleLangChange = (nextLang: string) => {
+    const prevStarter = STARTER[lang]?.trim();
+    setLang(nextLang);
+    if (!code.trim() || code.trim() === prevStarter) {
+      setCode(STARTER[nextLang] || '');
+    }
+  };
+
   const selectProblem = (p: PracticeProblem) => {
     setSelected(p);
     setResult(null);
     setRunOut(null);
     setCustomInput(p.sampleTestCases?.[0]?.input || '');
     if (p.tags?.toLowerCase().includes('sql') || p.subjectCode === 'DB101') {
-      setLang('sql');
+      handleLangChange('sql');
     } else if (lang === 'sql') {
-      setLang('cpp');
+      handleLangChange('cpp');
     }
   };
 
@@ -134,11 +150,13 @@ export default function PracticePage() {
     if (!selected) return;
     setSubmitting(true);
     try {
+      const assignmentId = Number(searchParams.get('assignmentId'));
       const { data } = await api.post('/api/submissions', {
         questionId: selected.id,
         studentId: Number(user?.id),
         language: lang,
-        sourceCode: code
+        sourceCode: code,
+        assignmentId: assignmentId > 0 ? assignmentId : null
       });
       await hubRef.current?.invoke('JoinSubmissionGroup', data.id);
       setResult({ id: data.id, status: 'Pending', score: null, queuePosition: data.queuePosition });
@@ -257,9 +275,11 @@ export default function PracticePage() {
                 <div style={{ display: 'flex', gap: '0.75rem', marginBottom: '0.75rem', alignItems: 'center' }}>
                   <label className="form-label" style={{ margin: 0 }}>Ngôn ngữ:</label>
                   <select className="form-select" style={{ width: 'auto' }} value={lang}
-                    onChange={e => setLang(e.target.value)}>
+                    onChange={e => handleLangChange(e.target.value)}>
                     <option value="cpp">C++ (g++ 17)</option>
                     <option value="python">Python 3.12</option>
+                    <option value="java">Java 21</option>
+                    <option value="javascript">JavaScript (Node 20)</option>
                     <option value="sql">SQL (SQLite)</option>
                   </select>
                 </div>
