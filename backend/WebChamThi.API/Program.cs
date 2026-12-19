@@ -16,6 +16,7 @@ using WebChamThi.API.Services.Storage;
 using WebChamThi.API.Workers;
 
 var builder = WebApplication.CreateBuilder(args);
+var sandboxRunnerEnabled = builder.Configuration.GetValue<bool>("SandboxRunner:Enabled");
 
 // Giới hạn upload file tối đa 1GB
 const long MaxUploadBytes = 1L * 1024 * 1024 * 1024;
@@ -80,12 +81,17 @@ builder.Services.AddSingleton<JwtTokenService>();
 builder.Services.AddScoped<DataScopeService>();
 builder.Services.AddSingleton<TestCaseStorageService>();
 builder.Services.AddSingleton<PlagiarismService>();
+builder.Services.AddSingleton<AiCodeDetectorService>();
 builder.Services.AddSingleton<SqlGraderService>();
-builder.Services.AddSingleton<DockerCodeRunner>();
+builder.Services.AddSingleton<DockerCodeRunner>(sp => new DockerCodeRunner(
+    sp.GetRequiredService<TestCaseStorageService>(),
+    sp.GetRequiredService<IConfiguration>(),
+    sp.GetRequiredService<IHttpClientFactory>()));
 builder.Services.AddSingleton<IAiGraderService, AiGraderService>();
-builder.Services.AddHostedService<SubmissionWorker>();
+if (!sandboxRunnerEnabled)
+    builder.Services.AddHostedService<SubmissionWorker>();
 
-builder.Services.AddAuthentication(options =>
+var authBuilder = builder.Services.AddAuthentication(options =>
 {
     // Mặc định dùng JWT cho API
     options.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
@@ -101,6 +107,14 @@ builder.Services.AddAuthentication(options =>
 })
 .AddJwtBearer(options =>
 {
+    var jwtKey = builder.Configuration["Jwt:Key"] ?? "";
+    if (!sandboxRunnerEnabled && builder.Environment.IsProduction() &&
+        (jwtKey.Length < 32 || jwtKey.StartsWith("DEV_ONLY_", StringComparison.OrdinalIgnoreCase) || jwtKey.StartsWith("REPLACE_VIA_", StringComparison.OrdinalIgnoreCase)))
+    {
+        throw new InvalidOperationException("JWT_KEY production chưa được cấu hình an toàn (tối thiểu 32 ký tự).");
+    }
+    var effectiveKey = jwtKey.Length >= 16 ? jwtKey : "SANDBOX_RUNNER_UNUSED_PLACEHOLDER_KEY_32CHARS";
+
     options.TokenValidationParameters = new TokenValidationParameters
     {
         ValidateIssuer = true,
@@ -110,7 +124,7 @@ builder.Services.AddAuthentication(options =>
         ValidIssuer = builder.Configuration["Jwt:Issuer"],
         ValidAudience = builder.Configuration["Jwt:Audience"],
         IssuerSigningKey = new SymmetricSecurityKey(
-            Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Key"]!))
+            Encoding.UTF8.GetBytes(effectiveKey))
     };
     // Cho phép SignalR truyền token qua query string
     options.Events = new JwtBearerEvents
@@ -124,21 +138,26 @@ builder.Services.AddAuthentication(options =>
             return Task.CompletedTask;
         }
     };
-})
-.AddGoogle(options =>
-{
-    options.ClientId = builder.Configuration["Authentication:Google:ClientId"]!;
-    options.ClientSecret = builder.Configuration["Authentication:Google:ClientSecret"]!;
-    options.CallbackPath = "/signin-google";
-    options.SignInScheme = "ExternalCookies";
-})
-.AddMicrosoftAccount(options =>
-{
-    options.ClientId = builder.Configuration["Authentication:Microsoft:ClientId"]!;
-    options.ClientSecret = builder.Configuration["Authentication:Microsoft:ClientSecret"]!;
-    options.CallbackPath = "/signin-microsoft";
-    options.SignInScheme = "ExternalCookies";
 });
+
+if (!sandboxRunnerEnabled)
+{
+    authBuilder
+        .AddGoogle(options =>
+        {
+            options.ClientId = builder.Configuration["Authentication:Google:ClientId"]!;
+            options.ClientSecret = builder.Configuration["Authentication:Google:ClientSecret"]!;
+            options.CallbackPath = "/signin-google";
+            options.SignInScheme = "ExternalCookies";
+        })
+        .AddMicrosoftAccount(options =>
+        {
+            options.ClientId = builder.Configuration["Authentication:Microsoft:ClientId"]!;
+            options.ClientSecret = builder.Configuration["Authentication:Microsoft:ClientSecret"]!;
+            options.CallbackPath = "/signin-microsoft";
+            options.SignInScheme = "ExternalCookies";
+        });
+}
 builder.Services.AddAuthorization();
 
 builder.Services.AddCors(options =>
@@ -183,8 +202,8 @@ app.UseForwardedHeaders(new ForwardedHeadersOptions
 });
 
 app.UseCors("Frontend");
-app.UseRateLimiter();
 app.UseAuthentication();
+app.UseRateLimiter();
 app.UseAuthorization();
 
 // Serve React SPA (wwwroot) — dùng khi build production
@@ -199,10 +218,14 @@ app.MapHub<GradingHub>("/hubs/grading");
 app.MapFallbackToFile("index.html");
 
 // Tự động tạo tài khoản, môn học, lớp học và ngân hàng câu hỏi mẫu nếu DB trống
-using (var scope = app.Services.CreateScope())
+if (!sandboxRunnerEnabled)
 {
+    using var scope = app.Services.CreateScope();
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    await DbSeeder.SeedAsync(db);
+    await db.Database.MigrateAsync();
+
+    if (app.Environment.IsDevelopment())
+        await DbSeeder.SeedAsync(db);
 }
 
 app.Run();

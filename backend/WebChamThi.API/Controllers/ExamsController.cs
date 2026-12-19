@@ -110,6 +110,13 @@ public class ExamsController : ControllerBase
     [Authorize(Roles = "Teacher,Admin")]
     public async Task<IActionResult> Create([FromBody] CreateExamRequest req, CancellationToken ct)
     {
+        var uid = int.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
+        var role = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
+        if (req.EndTime <= req.StartTime)
+            return BadRequest("Thời gian kết thúc phải sau thời gian bắt đầu.");
+        if (req.ClassroomId.HasValue && !await _scope.CanManageClassroomAsync(uid, role, req.ClassroomId.Value, ct))
+            return Forbid();
+
         var exam = new Exam
         {
             Title = req.Title,
@@ -120,7 +127,7 @@ public class ExamsController : ControllerBase
             StartTime = req.StartTime.ToUniversalTime(),
             EndTime = req.EndTime.ToUniversalTime(),
             DurationMinutes = req.DurationMinutes,
-            CreatedById = int.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value)
+            CreatedById = uid
         };
         _db.Exams.Add(exam);
         await _db.SaveChangesAsync(ct);
@@ -132,6 +139,11 @@ public class ExamsController : ControllerBase
     [Authorize(Roles = "Teacher,Admin")]
     public async Task<IActionResult> GenerateVariants(int id, [FromBody] GenerateVariantsRequest req, CancellationToken ct)
     {
+        var uid = int.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
+        var role = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
+        if (!await _scope.CanManageExamAsync(uid, role, id, ct))
+            return Forbid();
+
         var exam = await _db.Exams.FirstOrDefaultAsync(e => e.Id == id, ct);
         if (exam is null) return NotFound("Đề thi không tồn tại.");
 
@@ -181,6 +193,11 @@ public class ExamsController : ControllerBase
     [Authorize(Roles = "Teacher,Admin")]
     public async Task<IActionResult> AddQuestion(int id, [FromBody] CreateQuestionRequest req, CancellationToken ct)
     {
+        var uid = int.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
+        var role = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
+        if (!await _scope.CanManageExamAsync(uid, role, id, ct))
+            return Forbid();
+
         if (!await _db.Exams.AnyAsync(e => e.Id == id, ct)) return NotFound("Đề thi không tồn tại.");
         var q = new Question
         {
@@ -226,8 +243,10 @@ public class ExamsController : ControllerBase
                         vq.Question.Id,
                         vq.Question.Title,
                         vq.Question.Content,
-                        Type = vq.Question.Type.ToString(),
+                        vq.Question.Type,
+                        TypeStr = vq.Question.Type.ToString(),
                         vq.Question.MaxScore,
+                        vq.Question.AllowedLanguages,
                         vq.Question.OptionsJson,
                         SampleTestCases = vq.Question.TestCases
                             .Where(t => !t.IsHidden)
@@ -241,6 +260,7 @@ public class ExamsController : ControllerBase
                     q.Content,
                     Type = q.Type.ToString(),
                     q.MaxScore,
+                    q.AllowedLanguages,
                     q.OptionsJson,
                     SampleTestCases = q.TestCases
                         .Where(t => !t.IsHidden)
@@ -266,8 +286,7 @@ public class ExamsController : ControllerBase
 
         if (exam.Variants.Count > 0)
         {
-            var studentIdStr = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-            var studentId = int.TryParse(studentIdStr, out var sid) ? sid : 0;
+            var studentId = int.TryParse(uidStr, out var sid) ? sid : 0;
             var assigned = exam.Variants[studentId % exam.Variants.Count];
             return Ok(new
             {
@@ -276,7 +295,17 @@ public class ExamsController : ControllerBase
                 exam.DurationMinutes,
                 exam.IsPractice,
                 assigned.VariantCode,
-                assigned.Questions
+                Questions = assigned.Questions.Select(q => new
+                {
+                    q.Id,
+                    q.Title,
+                    q.Content,
+                    Type = q.TypeStr,
+                    q.MaxScore,
+                    q.AllowedLanguages,
+                    q.OptionsJson,
+                    q.SampleTestCases
+                })
             });
         }
 
@@ -340,7 +369,16 @@ public class ExamsController : ControllerBase
                 Status = s.Status.ToString(),
                 s.Score,
                 s.ExecutionTimeMs,
-                s.SubmittedAt
+                s.SubmittedAt,
+                AiWarning = _db.ProctorLogs
+                    .Where(p => p.ExamId == id
+                        && p.StudentId == s.StudentId
+                        && p.EventType == "AiCodeSuspicion"
+                        && p.Details != null
+                        && (p.Details.Contains("Câu #" + s.QuestionId + ":") || !p.Details.Contains("Câu #")))
+                    .OrderByDescending(p => p.CreatedAt)
+                    .Select(p => p.Details)
+                    .FirstOrDefault()
             })
             .ToListAsync(ct);
         return Ok(results);
@@ -357,12 +395,22 @@ public class ExamsController : ControllerBase
                 e.Id,
                 e.Title,
                 e.StartTime,
+                e.ClassroomId,
                 Questions = e.Questions.Select(q => new { q.Id, q.Title }).ToList(),
                 VariantQuestions = e.Variants.SelectMany(v => v.VariantQuestions.Select(vq => new { vq.Question.Id, vq.Question.Title })).ToList()
             })
             .FirstOrDefaultAsync(ct);
 
         if (exam is null) return NotFound();
+
+        var role = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
+        var uidStr = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        if (role == "Student" && exam.ClassroomId.HasValue && int.TryParse(uidStr, out var studentId))
+        {
+            var approved = await _db.ClassroomStudents.AnyAsync(
+                cs => cs.ClassroomId == exam.ClassroomId.Value && cs.StudentId == studentId && cs.Status == EnrollmentStatus.Approved, ct);
+            if (!approved) return Forbid();
+        }
 
         var questions = exam.Questions.Concat(exam.VariantQuestions)
             .GroupBy(q => q.Id)
@@ -404,7 +452,8 @@ public class ExamsController : ControllerBase
         });
         await _db.SaveChangesAsync(ct);
 
-        var total = await _db.ProctorLogs.CountAsync(p => p.ExamId == id && p.StudentId == uid, ct);
+        var total = await _db.ProctorLogs.CountAsync(
+            p => p.ExamId == id && p.StudentId == uid && p.EventType != "AiCodeSuspicion", ct);
         return Ok(new { TotalViolations = total, IsLocked = total >= 5 });
     }
 

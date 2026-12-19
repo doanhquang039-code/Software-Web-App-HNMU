@@ -19,6 +19,7 @@ public class Submission
     public int Id { get; set; }
     public int QuestionId { get; set; }
     public int StudentId { get; set; }
+    public int? AssignmentId { get; set; }
 
     // Dành cho bài Code
     public string? Language { get; set; }
@@ -37,10 +38,13 @@ public class Submission
     public decimal? Score { get; set; }
     public int TestVersionUsed { get; set; } = 1;
     public int? QueuePosition { get; set; }
+    public bool IsLate { get; set; }
+    public decimal LatePenaltyPercent { get; set; }
     public DateTime SubmittedAt { get; set; } = DateTime.UtcNow;
 
     public Question Question { get; set; } = null!;
     public User Student { get; set; } = null!;
+    public Assignment? Assignment { get; set; }
     public ICollection<SubmissionResult> Results { get; set; } = new List<SubmissionResult>();
 }
 

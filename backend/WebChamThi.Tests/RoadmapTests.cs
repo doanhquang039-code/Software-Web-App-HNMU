@@ -44,7 +44,7 @@ public class RoadmapTests
             }
         };
 
-        var res = await controller.GetMyRoadmap(CancellationToken.None);
+        var res = await controller.GetMyRoadmap("pass", CancellationToken.None);
         var ok = Assert.IsType<OkObjectResult>(res);
         var json = JsonDocument.Parse(JsonSerializer.Serialize(ok.Value)).RootElement;
 
@@ -55,6 +55,13 @@ public class RoadmapTests
         Assert.Equal(2, recs.GetArrayLength());
         Assert.Equal("SQL Easy", recs[0].GetProperty("Title").GetString());
         Assert.Equal("SQL Hard", recs[1].GetProperty("Title").GetString());
+
+        // Kiểm tra chế độ mục tiêu điểm cao (goal=high): ưu tiên bài Hard trước
+        var highRes = await controller.GetMyRoadmap("high", CancellationToken.None);
+        var highOk = Assert.IsType<OkObjectResult>(highRes);
+        var highJson = JsonDocument.Parse(JsonSerializer.Serialize(highOk.Value)).RootElement;
+        var highRecs = highJson.GetProperty("RecommendedProblems");
+        Assert.Equal("SQL Hard", highRecs[0].GetProperty("Title").GetString());
     }
 } 
 

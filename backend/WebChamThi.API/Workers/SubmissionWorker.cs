@@ -78,6 +78,7 @@ public class SubmissionWorker : BackgroundService
         var submission = await db.Submissions
             .Include(s => s.Question)
             .ThenInclude(q => q.TestCases)
+            .Include(s => s.Assignment)
             .FirstOrDefaultAsync(s => s.Id == submissionId, ct);
 
         if (submission is null) return;
@@ -174,8 +175,20 @@ public class SubmissionWorker : BackgroundService
             });
         }
 
+        ApplyLatePenalty(submission);
         await db.SaveChangesAsync(ct);
         await NotifyAsync(submission, ct);
+    }
+
+    private static void ApplyLatePenalty(Submission submission)
+    {
+        if (!submission.IsLate || submission.LatePenaltyPercent <= 0 || submission.Score is not decimal score)
+            return;
+
+        submission.OriginalScore ??= score;
+        submission.Score = Math.Round(
+            score * (1m - submission.LatePenaltyPercent / 100m),
+            2);
     }
 
     private Task NotifyAsync(Submission s, CancellationToken ct)

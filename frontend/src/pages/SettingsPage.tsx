@@ -20,7 +20,7 @@ export default function SettingsPage() {
       }
       localStorage.setItem('editorTheme', r.data.preferredEditorTheme || 'vs-dark');
     });
-  }, []);
+  }, [setLang]);
 
   const saveProfile = async (e: React.FormEvent) => {
     e.preventDefault();

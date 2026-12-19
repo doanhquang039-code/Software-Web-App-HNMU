@@ -1,0 +1,51 @@
+{
+  "name": "web-chamthi",
+  "version": "1.0.0",
+  "description": "Nền tảng hỗ trợ **Ôn luyện Lập trình & SQL**, **Đấu trường ICPC**, **Quản lý Lớp học & Assignment**, **Ngân hàng Câu hỏi – Sinh Mã đề** và **Thi Trực tuyến Chấm Tự Động** với Docker Sandbox cô lập dành cho Khoa CNTT / Trường học.",
+  "main": "index.js",
+  "directories": {
+    "example": "examples"
+  },
+  "dependencies": {
+    "ansi-regex": "^5.0.1",
+    "ansi-styles": "^4.3.0",
+    "chardet": "^2.2.0",
+    "cli-width": "^4.1.0",
+    "color-convert": "^2.0.1",
+    "color-name": "^1.1.4",
+    "commander": "^14.0.3",
+    "emoji-regex": "^8.0.0",
+    "iconv-lite": "^0.7.3",
+    "inquirer": "^12.11.1",
+    "is-fullwidth-code-point": "^3.0.0",
+    "mute-stream": "^2.0.0",
+    "run-async": "^4.0.6",
+    "rxjs": "^7.8.2",
+    "safer-buffer": "^2.1.2",
+    "signal-exit": "^4.1.0",
+    "string-width": "^4.2.3",
+    "strip-ansi": "^6.0.1",
+    "tslib": "^2.9.1",
+    "typeui.sh": "^0.7.1",
+    "wrap-ansi": "^6.2.0",
+    "yoctocolors-cjs": "^2.1.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0",
+    "@types/node": "^26.6.12"
+  },
+  "scripts": {},
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/doanhquang039-code/Software-Web-App-HNMU.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/doanhquang039-code/Software-Web-App-HNMU/issues"
+  },
+  "homepage": "https://github.com/doanhquang039-code/Software-Web-App-HNMU#readme"
+}

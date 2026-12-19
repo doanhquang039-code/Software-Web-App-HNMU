@@ -15,7 +15,7 @@ interface Props {
 export default function StudyCalendarWidget({ activeDays, trendingTopics }: Props) {
   const { lang, t } = useI18n();
   const [search, setSearch] = useState('');
-  const now = new Date();
+  const [now] = useState(() => new Date());
   const year = now.getFullYear();
   const month = now.getMonth();
   const today = now.getDate();

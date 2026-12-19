@@ -22,6 +22,87 @@ namespace WebChamThi.API.Migrations
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
 
+            modelBuilder.Entity("WebChamThi.API.Models.Assignment", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("ClassroomId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("CreatedById")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Description")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<DateTime>("DueAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<bool>("IsPublished")
+                        .HasColumnType("bit");
+
+                    b.Property<DateTime?>("LateDueAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<decimal>("LatePenaltyPercent")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("decimal(5,2)");
+
+                    b.Property<DateTime>("OpensAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int?>("SubjectId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(250)
+                        .HasColumnType("nvarchar(250)");
+
+                    b.Property<decimal>("Weight")
+                        .HasPrecision(6, 2)
+                        .HasColumnType("decimal(6,2)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedById");
+
+                    b.HasIndex("SubjectId");
+
+                    b.HasIndex("ClassroomId", "DueAt");
+
+                    b.ToTable("Assignments");
+                });
+
+            modelBuilder.Entity("WebChamThi.API.Models.AssignmentQuestion", b =>
+                {
+                    b.Property<int>("AssignmentId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("QuestionId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("OrderIndex")
+                        .HasColumnType("int");
+
+                    b.Property<decimal>("Weight")
+                        .HasPrecision(6, 2)
+                        .HasColumnType("decimal(6,2)");
+
+                    b.HasKey("AssignmentId", "QuestionId");
+
+                    b.HasIndex("QuestionId");
+
+                    b.ToTable("AssignmentQuestions");
+                });
+
             modelBuilder.Entity("WebChamThi.API.Models.AuditLog", b =>
                 {
                     b.Property<int>("Id")
@@ -404,6 +485,9 @@ namespace WebChamThi.API.Migrations
                     b.Property<string>("AiFeedbackJson")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<int?>("AssignmentId")
+                        .HasColumnType("int");
+
                     b.Property<string>("EssayAnswer")
                         .HasColumnType("nvarchar(max)");
 
@@ -413,9 +497,16 @@ namespace WebChamThi.API.Migrations
                     b.Property<bool>("IsApprovedByTeacher")
                         .HasColumnType("bit");
 
+                    b.Property<bool>("IsLate")
+                        .HasColumnType("bit");
+
                     b.Property<string>("Language")
                         .HasMaxLength(30)
                         .HasColumnType("nvarchar(30)");
+
+                    b.Property<decimal>("LatePenaltyPercent")
+                        .HasPrecision(5, 2)
+                        .HasColumnType("decimal(5,2)");
 
                     b.Property<int?>("MemoryUsedKb")
                         .HasColumnType("int");
@@ -459,6 +550,8 @@ namespace WebChamThi.API.Migrations
                     b.HasIndex("QuestionId", "SubmittedAt");
 
                     b.HasIndex("StudentId", "QuestionId", "SubmittedAt");
+
+                    b.HasIndex("AssignmentId", "StudentId", "QuestionId", "SubmittedAt");
 
                     b.ToTable("Submissions");
                 });
@@ -599,6 +692,51 @@ namespace WebChamThi.API.Migrations
                         .IsUnique();
 
                     b.ToTable("Users");
+                });
+
+            modelBuilder.Entity("WebChamThi.API.Models.Assignment", b =>
+                {
+                    b.HasOne("WebChamThi.API.Models.Classroom", "Classroom")
+                        .WithMany()
+                        .HasForeignKey("ClassroomId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("WebChamThi.API.Models.User", "CreatedBy")
+                        .WithMany()
+                        .HasForeignKey("CreatedById")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("WebChamThi.API.Models.Subject", "Subject")
+                        .WithMany()
+                        .HasForeignKey("SubjectId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Classroom");
+
+                    b.Navigation("CreatedBy");
+
+                    b.Navigation("Subject");
+                });
+
+            modelBuilder.Entity("WebChamThi.API.Models.AssignmentQuestion", b =>
+                {
+                    b.HasOne("WebChamThi.API.Models.Assignment", "Assignment")
+                        .WithMany("AssignmentQuestions")
+                        .HasForeignKey("AssignmentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("WebChamThi.API.Models.Question", "Question")
+                        .WithMany()
+                        .HasForeignKey("QuestionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Assignment");
+
+                    b.Navigation("Question");
                 });
 
             modelBuilder.Entity("WebChamThi.API.Models.AuditLog", b =>
@@ -754,6 +892,11 @@ namespace WebChamThi.API.Migrations
 
             modelBuilder.Entity("WebChamThi.API.Models.Submission", b =>
                 {
+                    b.HasOne("WebChamThi.API.Models.Assignment", "Assignment")
+                        .WithMany("Submissions")
+                        .HasForeignKey("AssignmentId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("WebChamThi.API.Models.Question", "Question")
                         .WithMany("Submissions")
                         .HasForeignKey("QuestionId")
@@ -765,6 +908,8 @@ namespace WebChamThi.API.Migrations
                         .HasForeignKey("StudentId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.Navigation("Assignment");
 
                     b.Navigation("Question");
 
@@ -799,6 +944,13 @@ namespace WebChamThi.API.Migrations
                         .IsRequired();
 
                     b.Navigation("Question");
+                });
+
+            modelBuilder.Entity("WebChamThi.API.Models.Assignment", b =>
+                {
+                    b.Navigation("AssignmentQuestions");
+
+                    b.Navigation("Submissions");
                 });
 
             modelBuilder.Entity("WebChamThi.API.Models.Classroom", b =>

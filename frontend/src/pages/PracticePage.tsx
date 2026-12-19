@@ -42,12 +42,13 @@ export default function PracticePage() {
   const [result, setResult] = useState<any>(null);
   const [submitting, setSubmitting] = useState(false);
   const hubRef = useRef<signalR.HubConnection | null>(null);
+  const initialQidRef = useRef<number>(Number(searchParams.get('questionId')));
   const user = getUser();
 
   useEffect(() => {
     api.get('/api/bank/practice').then(r => {
       setAllProblems(r.data);
-      const qid = Number(searchParams.get('questionId'));
+      const qid = initialQidRef.current;
       const found = qid ? r.data.find((x: PracticeProblem) => x.id === qid) : null;
       if (found) setSelected(found);
       else if (r.data.length > 0) setSelected(r.data[0]);

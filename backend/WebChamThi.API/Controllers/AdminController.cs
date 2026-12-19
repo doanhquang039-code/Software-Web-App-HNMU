@@ -44,10 +44,30 @@ public class AdminController : ControllerBase
     [HttpPut("users/{id:int}/role")]
     public async Task<IActionResult> ChangeRole(int id, [FromBody] ChangeRoleRequest req, CancellationToken ct)
     {
-        if (!Enum.TryParse<UserRole>(req.Role, out var role)) return BadRequest("Role không hợp lệ.");
+        if (string.IsNullOrWhiteSpace(req.Role)
+            || int.TryParse(req.Role.Trim(), out _)
+            || !Enum.TryParse<UserRole>(req.Role.Trim(), true, out var role)
+            || !Enum.IsDefined(role))
+            return BadRequest("Role không hợp lệ.");
+
         var user = await _db.Users.FindAsync(new object[] { id }, ct);
         if (user is null) return NotFound();
+        var oldRole = user.Role;
         user.Role = role;
+
+        var actorClaim = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        if (int.TryParse(actorClaim, out var actorId))
+        {
+            _db.AuditLogs.Add(new AuditLog
+            {
+                ActorUserId = actorId,
+                Action = "ChangeUserRole",
+                TargetEntity = "User",
+                TargetId = user.Id,
+                Details = $"{oldRole} -> {role}"
+            });
+        }
+
         await _db.SaveChangesAsync(ct);
         return Ok(new { user.Id, Role = user.Role.ToString() });
     }

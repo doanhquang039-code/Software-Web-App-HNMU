@@ -20,21 +20,23 @@ interface SummaryData {
 
 export default function HomePage() {
   const localUser = getUser();
+  const hasUser = Boolean(localUser?.id);
   const { lang, setLang, t } = useI18n();
   const [data, setData] = useState<SummaryData | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const loading = hasUser && !loaded;
 
   useEffect(() => {
-    if (localUser) {
-      setLoading(true);
-      api.get('/api/dashboard/summary')
-        .then(r => setData(r.data))
-        .catch(() => {})
-        .finally(() => setLoading(false));
-    }
-  }, []);
+    if (!hasUser) return;
+    let active = true;
+    api.get('/api/dashboard/summary')
+      .then(r => { if (active) setData(r.data); })
+      .catch(() => {})
+      .finally(() => { if (active) setLoaded(true); });
+    return () => { active = false; };
+  }, [hasUser]);
 
-  const hour = new Date().getHours();
+  const [hour] = useState(() => new Date().getHours());
   const greeting =
     hour < 12 ? t('greetMorning') : hour < 18 ? t('greetAfternoon') : t('greetEvening');
 

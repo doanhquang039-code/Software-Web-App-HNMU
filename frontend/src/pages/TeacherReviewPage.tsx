@@ -27,7 +27,14 @@ export default function TeacherReviewPage() {
     ]).finally(() => setLoading(false));
   };
 
-  useEffect(() => { loadAll(); }, []);
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      api.get('/api/teacher/reviews/pending').then(r => { if (active) setList(r.data); }),
+      api.get('/api/teacher/reviews/comparison').then(r => { if (active) setComparison(r.data); }).catch(() => {})
+    ]).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
 
   const approve = async (id: number) => {
     const score = parseFloat(scores[id] ?? '');

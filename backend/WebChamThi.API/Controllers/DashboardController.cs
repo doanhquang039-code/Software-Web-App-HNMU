@@ -26,18 +26,22 @@ public class DashboardController : ControllerBase
 
         if (user is null) return NotFound();
 
-        var isTeacherOrAdmin = user.Role is "Teacher" or "Admin";
-        var classroomCount = isTeacherOrAdmin
-            ? await _db.Classrooms.CountAsync(c => user.Role == "Admin" || c.TeacherId == uid, ct)
-            : await _db.ClassroomStudents.CountAsync(cs => cs.StudentId == uid, ct);
+        var isStaff = user.Role is "Teacher" or "TeachingAssistant" or "Admin";
+        var classroomCount = user.Role switch
+        {
+            "Admin" => await _db.Classrooms.CountAsync(ct),
+            "Teacher" => await _db.Classrooms.CountAsync(c => c.TeacherId == uid, ct),
+            "TeachingAssistant" => await _db.ClassroomAssistants.CountAsync(ca => ca.UserId == uid, ct),
+            _ => await _db.ClassroomStudents.CountAsync(cs => cs.StudentId == uid, ct)
+        };
 
         var now = DateTime.UtcNow;
         var openExamCount = await _db.Exams.CountAsync(e => e.StartTime <= now && e.EndTime >= now, ct);
         var bankCount = await _db.Questions.CountAsync(q => q.IsInBank, ct);
-        var submissionCount = isTeacherOrAdmin
+        var submissionCount = isStaff
             ? await _db.Submissions.CountAsync(ct)
             : await _db.Submissions.CountAsync(s => s.StudentId == uid, ct);
-        var acceptedCount = isTeacherOrAdmin
+        var acceptedCount = isStaff
             ? await _db.Submissions.CountAsync(s => s.Status == SubmissionStatus.Accepted, ct)
             : await _db.Submissions.CountAsync(s => s.StudentId == uid && s.Status == SubmissionStatus.Accepted, ct);
 

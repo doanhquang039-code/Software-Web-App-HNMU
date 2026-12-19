@@ -22,17 +22,18 @@ interface DetailsResponse {
 
 export default function SubmissionDetailsBox({ submissionId }: { submissionId: number }) {
   const [data, setData] = useState<DetailsResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loadedId, setLoadedId] = useState<number | null>(null);
 
   useEffect(() => {
-    setLoading(true);
+    let active = true;
     api.get(`/api/submissions/${submissionId}/details`)
-      .then(r => setData(r.data))
-      .catch(() => {})
-      .finally(() => setLoading(false));
+      .then(r => { if (active) setData(r.data); })
+      .catch(() => { if (active) setData(null); })
+      .finally(() => { if (active) setLoadedId(submissionId); });
+    return () => { active = false; };
   }, [submissionId]);
 
-  if (loading) return <div style={{ marginTop: '0.75rem' }}><span className="spinner" /></div>;
+  if (loadedId !== submissionId) return <div style={{ marginTop: '0.75rem' }}><span className="spinner" /></div>;
   if (!data) return null;
 
   return (

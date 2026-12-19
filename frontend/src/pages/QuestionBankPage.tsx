@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import api from '../utils/api';
 import { getUser } from '../utils/auth';
 
@@ -48,19 +48,19 @@ export default function QuestionBankPage() {
   const [testCases, setTestCases] = useState<TestCaseForm[]>([emptyTc(false)]);
   const [msg, setMsg] = useState('');
 
-  const load = () => {
+  const load = useCallback(() => {
     const params = new URLSearchParams();
     if (filterDiff) params.set('difficulty', filterDiff);
     if (filterSubId) params.set('subjectId', filterSubId);
     const qs = params.toString() ? `?${params.toString()}` : '';
     api.get(`/api/bank/questions${qs}`).then(r => setList(r.data));
-  };
+  }, [filterDiff, filterSubId]);
 
   useEffect(() => {
     api.get('/api/exams/subjects').then(r => setSubjects(r.data)).catch(() => {});
   }, []);
 
-  useEffect(() => { load(); }, [filterDiff, filterSubId]);
+  useEffect(() => { load(); }, [load]);
 
   const resetForm = () => {
     setEditingId(null);

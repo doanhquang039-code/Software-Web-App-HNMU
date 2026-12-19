@@ -4,13 +4,13 @@ services:
     container_name: webchamthi-sqlserver
     environment:
       ACCEPT_EULA: "Y"
-      MSSQL_SA_PASSWORD: "${SA_PASSWORD:-WebChamThi@2026!}"
+      MSSQL_SA_PASSWORD: "${SA_PASSWORD:?Set SA_PASSWORD in .env}"
     ports:
       - "1433:1433"
     volumes:
       - sqlserver_data:/var/opt/mssql
     healthcheck:
-      test: /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$${SA_PASSWORD:-WebChamThi@2026!}" -C -Q "SELECT 1" || exit 1
+      test: /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$${MSSQL_SA_PASSWORD}" -C -Q "SELECT 1" || exit 1
       interval: 10s
       timeout: 5s
       retries: 10
@@ -23,12 +23,14 @@ services:
     depends_on:
       sqlserver:
         condition: service_healthy
+      sandbox-runner:
+        condition: service_started
     ports:
       - "5050:5050"
     environment:
       ASPNETCORE_ENVIRONMENT: Production
-      ConnectionStrings__DefaultConnection: "Server=sqlserver;Database=WebChamThiDb;User Id=sa;Password=${SA_PASSWORD:-WebChamThi@2026!};TrustServerCertificate=True;"
-      Jwt__Key: "${JWT_KEY:-WebChamThi_ChangeMeInProduction_32CharsMinimum!}"
+      ConnectionStrings__DefaultConnection: "Server=sqlserver;Database=WebChamThiDb;User Id=sa;Password=${SA_PASSWORD:?Set SA_PASSWORD in .env};TrustServerCertificate=True;"
+      Jwt__Key: "${JWT_KEY:?Set JWT_KEY in .env}"
       Authentication__Google__ClientId: "${GOOGLE_CLIENT_ID:-}"
       Authentication__Google__ClientSecret: "${GOOGLE_CLIENT_SECRET:-}"
       Authentication__Microsoft__ClientId: "${MICROSOFT_CLIENT_ID:-}"
@@ -36,9 +38,28 @@ services:
       AiGrader__Provider: "${AI_PROVIDER:-Mock}"
       AiGrader__ApiKey: "${AI_API_KEY:-}"
       AiGrader__Model: "${AI_MODEL:-gemini-2.5-flash}"
+      Storage__TestCaseDir: "/app/storage/testcases"
+      Storage__SubmissionDir: "/app/storage/submissions"
+      SandboxRunner__BaseUrl: "http://sandbox-runner:5050"
+      SandboxRunner__ApiKey: "${SANDBOX_RUNNER_API_KEY:?Set SANDBOX_RUNNER_API_KEY in .env}"
+    volumes:
+      - ./storage:/app/storage
+
+  sandbox-runner:
+    build:
+      context: .
+      dockerfile: backend/WebChamThi.API/Dockerfile
+    container_name: webchamthi-sandbox-runner
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:5050
+      ConnectionStrings__DefaultConnection: "Server=localhost;Database=WebChamThiRunner;User Id=sa;Password=UnusedOnlyForStartup!;TrustServerCertificate=True;"
+      SandboxRunner__Enabled: "true"
+      SandboxRunner__ApiKey: "${SANDBOX_RUNNER_API_KEY:?Set SANDBOX_RUNNER_API_KEY in .env}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - ./storage:/app/storage
+    expose:
+      - "5050"
 
 volumes:
   sqlserver_data:

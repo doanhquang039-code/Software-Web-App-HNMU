@@ -18,7 +18,8 @@ export default function ExamListPage() {
   const [mockDuration, setMockDuration] = useState(45);
   const [mockCount, setMockCount] = useState(3);
   const [creatingMock, setCreatingMock] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loadedClass, setLoadedClass] = useState<string | null>(null);
+  const loading = loadedClass !== selectedClass;
 
   useEffect(() => {
     api.get('/api/classrooms/my').then(r => setClassrooms(r.data)).catch(() => {});
@@ -26,9 +27,12 @@ export default function ExamListPage() {
   }, []);
 
   useEffect(() => {
-    setLoading(true);
+    let active = true;
     const q = selectedClass ? `?classroomId=${selectedClass}` : '';
-    api.get(`/api/exams${q}`).then(r => setExams(r.data)).finally(() => setLoading(false));
+    api.get(`/api/exams${q}`)
+      .then(r => { if (active) setExams(r.data); })
+      .finally(() => { if (active) setLoadedClass(selectedClass); });
+    return () => { active = false; };
   }, [selectedClass]);
 
   const startMockExam = async () => {

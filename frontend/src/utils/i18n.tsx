@@ -1,4 +1,4 @@
-import { createContext, useContext, useState } from 'react';
+import { createContext, useCallback, useContext, useState } from 'react';
 
 export type Lang = 'vi' | 'en';
 
@@ -394,12 +394,12 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     localStorage.getItem('lang') === 'en' ? 'en' : 'vi'
   );
 
-  const setLang = (l: Lang) => {
+  const setLang = useCallback((l: Lang) => {
     localStorage.setItem('lang', l);
     setLangState(l);
-  };
+  }, []);
 
-  const t = (k: DictKey) => dict[lang][k];
+  const t = useCallback((k: DictKey) => dict[lang][k], [lang]);
 
   return (
     <I18nContext.Provider value={{ lang, setLang, t }}>
@@ -408,4 +408,5 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
+// oxlint-disable-next-line react/only-export-components
 export const useI18n = () => useContext(I18nContext);

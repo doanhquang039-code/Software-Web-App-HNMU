@@ -36,5 +36,27 @@ public class DataScopeService
             return await _db.ClassroomAssistants.AnyAsync(ca => ca.ClassroomId == exam.ClassroomId.Value && ca.UserId == userId, ct);
         return false;
     }
+
+    public async Task<bool> CanManageAssignmentAsync(int userId, string? role, int assignmentId, CancellationToken ct = default)
+    {
+        if (role == "Admin") return true;
+        var assignment = await _db.Assignments.AsNoTracking()
+            .Where(a => a.Id == assignmentId)
+            .Select(a => new
+            {
+                a.CreatedById,
+                a.ClassroomId,
+                TeacherId = a.Classroom.TeacherId
+            })
+            .FirstOrDefaultAsync(ct);
+
+        if (assignment is null) return false;
+        if (role == "Teacher")
+            return assignment.CreatedById == userId || assignment.TeacherId == userId;
+        if (role == "TeachingAssistant")
+            return await _db.ClassroomAssistants.AnyAsync(
+                ca => ca.ClassroomId == assignment.ClassroomId && ca.UserId == userId, ct);
+        return false;
+    }
 }
 

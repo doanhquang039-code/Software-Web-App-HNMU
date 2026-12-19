@@ -1,0 +1,5 @@
+id,question_title,max_score,student_answer_summary,ai_score,teacher_score,model_version,notes
+1,Trình bày tính đóng gói (Encapsulation) trong OOP,10,Nêu đủ định nghĩa + access modifier + ví dụ getter/setter,,,gemini-2.5-flash,Mẫu - điền điểm sau khi chạy thật
+2,Phân biệt Stack và Queue,10,Giải thích LIFO/FIFO nhưng thiếu ứng dụng thực tế,,,gemini-2.5-flash,
+3,So sánh INNER JOIN và LEFT JOIN,10,Viết đúng câu SQL minh họa cho cả 2 loại,,,gemini-2.5-flash,
+

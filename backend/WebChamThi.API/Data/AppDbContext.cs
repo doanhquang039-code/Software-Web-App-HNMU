@@ -12,6 +12,8 @@ public class AppDbContext : DbContext
     public DbSet<Classroom> Classrooms => Set<Classroom>();
     public DbSet<ClassroomStudent> ClassroomStudents => Set<ClassroomStudent>();
     public DbSet<ClassroomAssistant> ClassroomAssistants => Set<ClassroomAssistant>();
+    public DbSet<Assignment> Assignments => Set<Assignment>();
+    public DbSet<AssignmentQuestion> AssignmentQuestions => Set<AssignmentQuestion>();
     public DbSet<Exam> Exams => Set<Exam>();
     public DbSet<ExamVariant> ExamVariants => Set<ExamVariant>();
     public DbSet<ExamVariantQuestion> ExamVariantQuestions => Set<ExamVariantQuestion>();
@@ -80,6 +82,40 @@ public class AppDbContext : DbContext
             entity.HasOne(ca => ca.User)
                   .WithMany()
                   .HasForeignKey(ca => ca.UserId)
+                  .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<Assignment>(entity =>
+        {
+            entity.Property(a => a.Title).HasMaxLength(250);
+            entity.Property(a => a.LatePenaltyPercent).HasPrecision(5, 2);
+            entity.Property(a => a.Weight).HasPrecision(6, 2);
+            entity.HasIndex(a => new { a.ClassroomId, a.DueAt });
+            entity.HasOne(a => a.Classroom)
+                  .WithMany()
+                  .HasForeignKey(a => a.ClassroomId)
+                  .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(a => a.Subject)
+                  .WithMany()
+                  .HasForeignKey(a => a.SubjectId)
+                  .OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne(a => a.CreatedBy)
+                  .WithMany()
+                  .HasForeignKey(a => a.CreatedById)
+                  .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<AssignmentQuestion>(entity =>
+        {
+            entity.HasKey(aq => new { aq.AssignmentId, aq.QuestionId });
+            entity.Property(aq => aq.Weight).HasPrecision(6, 2);
+            entity.HasOne(aq => aq.Assignment)
+                  .WithMany(a => a.AssignmentQuestions)
+                  .HasForeignKey(aq => aq.AssignmentId)
+                  .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(aq => aq.Question)
+                  .WithMany()
+                  .HasForeignKey(aq => aq.QuestionId)
                   .OnDelete(DeleteBehavior.Restrict);
         });
 
@@ -158,10 +194,12 @@ public class AppDbContext : DbContext
             entity.Property(s => s.Status).HasConversion<string>().HasMaxLength(30);
             entity.Property(s => s.OriginalScore).HasPrecision(5, 2);
             entity.Property(s => s.Score).HasPrecision(5, 2);
+            entity.Property(s => s.LatePenaltyPercent).HasPrecision(5, 2);
 
             // Đánh index tối ưu cho truy vấn lịch sử, rate limit & bảng điểm
             entity.HasIndex(s => new { s.StudentId, s.QuestionId, s.SubmittedAt });
             entity.HasIndex(s => new { s.QuestionId, s.SubmittedAt });
+            entity.HasIndex(s => new { s.AssignmentId, s.StudentId, s.QuestionId, s.SubmittedAt });
 
             entity.HasOne(s => s.Question)
                   .WithMany(q => q.Submissions)
@@ -172,6 +210,11 @@ public class AppDbContext : DbContext
                   .WithMany(u => u.Submissions)
                   .HasForeignKey(s => s.StudentId)
                   .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(s => s.Assignment)
+                  .WithMany(a => a.Submissions)
+                  .HasForeignKey(s => s.AssignmentId)
+                  .OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<SubmissionResult>(entity =>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import api from '../utils/api';
 
@@ -31,17 +31,17 @@ export default function ScoreboardPage() {
   const [data, setData] = useState<ScoreboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const load = () => {
+  const load = useCallback(() => {
     api.get(`/api/exams/${id}/scoreboard`)
       .then(r => setData(r.data))
       .finally(() => setLoading(false));
-  };
+  }, [id]);
 
   useEffect(() => {
     load();
     const timer = setInterval(load, 10000); // Tự cập nhật mỗi 10s
     return () => clearInterval(timer);
-  }, [id]);
+  }, [load]);
 
   if (loading) return <div style={{ textAlign: 'center', padding: '3rem' }}><span className="spinner" /></div>;
   if (!data) return <div className="card">Không tải được bảng xếp hạng.</div>;

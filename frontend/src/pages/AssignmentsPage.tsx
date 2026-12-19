@@ -88,9 +88,11 @@ export default function AssignmentsPage() {
   };
 
   useEffect(() => {
-    loadAssignments();
-    if (canManage) api.get('/api/classrooms/my').then(r => setClassrooms(r.data));
-  }, []);
+    let active = true;
+    api.get('/api/assignments').then(r => { if (active) setAssignments(r.data); });
+    if (canManage) api.get('/api/classrooms/my').then(r => { if (active) setClassrooms(r.data); });
+    return () => { active = false; };
+  }, [canManage]);
 
   const selectAssignment = async (id: number) => {
     setSelectedId(id);

@@ -8,7 +8,8 @@ public class TestCaseStorageService
 
     public TestCaseStorageService(IConfiguration config)
     {
-        _baseDir = config["Storage:TestCaseDir"] ?? @"D:\Web-ChamThi\storage\testcases";
+        _baseDir = config["Storage:TestCaseDir"]
+            ?? Path.Combine(AppContext.BaseDirectory, "storage", "testcases");
         Directory.CreateDirectory(_baseDir);
     }
 

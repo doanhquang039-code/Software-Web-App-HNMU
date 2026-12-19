@@ -7,6 +7,10 @@ import { getToken, getUser } from '../utils/auth';
 import SubmissionDetailsBox from '../components/SubmissionDetailsBox';
 
 const LANGS = ['cpp', 'python', 'sql', 'java', 'javascript'];
+
+function calcElapsedSeconds(startedAt: number) {
+  return Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+}
 const LANG_LABELS: Record<string, string> = {
   cpp: 'C++ (g++ 17)',
   python: 'Python 3.12',
@@ -144,7 +148,7 @@ export default function TakeExamPage() {
           totalKeystrokes: telemetryRef.current.totalKeystrokes,
           backspaceCount: telemetryRef.current.backspaceCount,
           burstInserts: telemetryRef.current.burstInserts,
-          elapsedSeconds: Math.max(1, Math.round((Date.now() - telemetryRef.current.startedAt) / 1000))
+          elapsedSeconds: calcElapsedSeconds(telemetryRef.current.startedAt)
         };
       }
       else if (q.type === 'Essay') { payload.essayAnswer = essayAnswer; }

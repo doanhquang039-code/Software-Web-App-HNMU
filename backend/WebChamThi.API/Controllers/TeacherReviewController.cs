@@ -1,8 +1,10 @@
+using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using WebChamThi.API.Data;
 using WebChamThi.API.Models;
+using WebChamThi.API.Services;
 
 namespace WebChamThi.API.Controllers;
 
@@ -12,15 +14,36 @@ namespace WebChamThi.API.Controllers;
 public class TeacherReviewController : ControllerBase
 {
     private readonly AppDbContext _db;
+    private readonly DataScopeService _scope;
 
-    public TeacherReviewController(AppDbContext db) => _db = db;
+    public TeacherReviewController(AppDbContext db, DataScopeService? scope = null)
+    {
+        _db = db;
+        _scope = scope ?? new DataScopeService(db);
+    }
+
+    private int? TryGetActorId() =>
+        int.TryParse(User?.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null;
+    private string? ActorRole => User?.FindFirstValue(ClaimTypes.Role);
 
     [HttpGet("pending")]
     public async Task<IActionResult> GetPendingReviews(CancellationToken ct)
     {
-        var list = await _db.Submissions
+        var actorId = TryGetActorId();
+        var role = ActorRole;
+
+        var query = _db.Submissions
             .AsNoTracking()
-            .Where(s => s.Status == SubmissionStatus.AiGradedPendingReview && !s.IsApprovedByTeacher)
+            .Where(s => s.Status == SubmissionStatus.AiGradedPendingReview && !s.IsApprovedByTeacher);
+
+        if (role != "Admin" && actorId.HasValue)
+        {
+            query = query.Where(s =>
+                (s.Question.Exam != null && (s.Question.Exam.CreatedById == actorId.Value || (s.Question.Exam.Classroom != null && s.Question.Exam.Classroom.TeacherId == actorId.Value))) ||
+                (s.Assignment != null && (s.Assignment.CreatedById == actorId.Value || s.Assignment.Classroom.TeacherId == actorId.Value)));
+        }
+
+        var list = await query
             .Select(s => new
             {
                 s.Id,
@@ -43,9 +66,21 @@ public class TeacherReviewController : ControllerBase
     [HttpGet("comparison")]
     public async Task<IActionResult> GetAiVsTeacherComparison(CancellationToken ct)
     {
-        var list = await _db.Submissions
+        var actorId = TryGetActorId();
+        var role = ActorRole;
+
+        var query = _db.Submissions
             .AsNoTracking()
-            .Where(s => s.IsApprovedByTeacher && s.Question.Type == QuestionType.Essay)
+            .Where(s => s.IsApprovedByTeacher && s.Question.Type == QuestionType.Essay);
+
+        if (role != "Admin" && actorId.HasValue)
+        {
+            query = query.Where(s =>
+                (s.Question.Exam != null && (s.Question.Exam.CreatedById == actorId.Value || (s.Question.Exam.Classroom != null && s.Question.Exam.Classroom.TeacherId == actorId.Value))) ||
+                (s.Assignment != null && (s.Assignment.CreatedById == actorId.Value || s.Assignment.Classroom.TeacherId == actorId.Value)));
+        }
+
+        var list = await query
             .OrderByDescending(s => s.SubmittedAt)
             .Take(50)
             .Select(s => new
@@ -73,13 +108,37 @@ public class TeacherReviewController : ControllerBase
             .FirstOrDefaultAsync(s => s.Id == submissionId, ct);
 
         if (submission is null) return NotFound();
+
+        var actorId = TryGetActorId();
+        var role = ActorRole;
+        if (role != "Admin" && actorId.HasValue)
+        {
+            if (submission.Question.ExamId.HasValue && !await _scope.CanManageExamAsync(actorId.Value, role, submission.Question.ExamId.Value, ct))
+                return Forbid();
+            if (submission.AssignmentId.HasValue && !await _scope.CanManageAssignmentAsync(actorId.Value, role, submission.AssignmentId.Value, ct))
+                return Forbid();
+        }
+
         if (req.FinalScore < 0 || req.FinalScore > submission.Question.MaxScore)
             return BadRequest($"Điểm phải nằm trong khoảng 0 đến {submission.Question.MaxScore}.");
 
+        var prevScore = submission.Score;
         submission.OriginalScore ??= submission.Score;
         submission.Score = req.FinalScore;
         submission.IsApprovedByTeacher = true;
         submission.Status = SubmissionStatus.Completed;
+
+        if (actorId.HasValue)
+        {
+            _db.AuditLogs.Add(new AuditLog
+            {
+                ActorUserId = actorId.Value,
+                Action = "ApproveAiEssayScore",
+                TargetEntity = "Submission",
+                TargetId = submissionId,
+                Details = $"AI: {submission.OriginalScore}, {prevScore} -> {req.FinalScore}"
+            });
+        }
 
         await _db.SaveChangesAsync(ct);
         return Ok(new { submission.Id, submission.OriginalScore, submission.Score, Status = submission.Status.ToString(), submission.IsApprovedByTeacher });

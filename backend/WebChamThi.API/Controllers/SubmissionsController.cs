@@ -16,11 +16,14 @@ public class SubmissionsController : ControllerBase
 {
     private readonly AppDbContext _db;
     private readonly SubmissionQueue _queue;
+    private readonly string _submissionDir;
 
-    public SubmissionsController(AppDbContext db, SubmissionQueue queue)
+    public SubmissionsController(AppDbContext db, SubmissionQueue queue, IConfiguration? config = null)
     {
         _db = db;
         _queue = queue;
+        _submissionDir = config?["Storage:SubmissionDir"]
+            ?? Path.Combine(AppContext.BaseDirectory, "storage", "submissions");
     }
 
     public record CreateSubmissionRequest(
@@ -28,7 +31,9 @@ public class SubmissionsController : ControllerBase
         int StudentId,
         string? Language,
         string? SourceCode,
-        string? EssayAnswer);
+        string? EssayAnswer,
+        int? AssignmentId = null,
+        EditorTelemetry? Telemetry = null);
 
     [HttpPost]
     [EnableRateLimiting("SubmitPolicy")]
@@ -43,6 +48,50 @@ public class SubmissionsController : ControllerBase
         var role = User?.FindFirstValue(ClaimTypes.Role);
         var studentId = int.TryParse(studentIdClaim, out var uid) ? uid : req.StudentId;
         var now = DateTime.UtcNow;
+        var isLate = false;
+        var latePenaltyPercent = 0m;
+
+        if (req.AssignmentId.HasValue)
+        {
+            var assignment = await _db.Assignments.AsNoTracking()
+                .Where(a => a.Id == req.AssignmentId.Value)
+                .Select(a => new
+                {
+                    a.Id,
+                    a.ClassroomId,
+                    a.OpensAt,
+                    a.DueAt,
+                    a.LateDueAt,
+                    a.LatePenaltyPercent,
+                    a.IsPublished,
+                    HasQuestion = a.AssignmentQuestions.Any(aq => aq.QuestionId == req.QuestionId)
+                })
+                .FirstOrDefaultAsync(ct);
+            if (assignment is null) return NotFound("Không tìm thấy assignment.");
+            if (!assignment.HasQuestion)
+                return BadRequest("Câu hỏi không thuộc assignment này.");
+            if (!assignment.IsPublished)
+                return BadRequest("Assignment chưa được công bố.");
+            if (now < assignment.OpensAt)
+                return BadRequest("Assignment chưa mở.");
+            if (assignment.LateDueAt.HasValue && now > assignment.LateDueAt.Value)
+                return BadRequest("Đã quá hạn nộp assignment.");
+            if (!assignment.LateDueAt.HasValue && now > assignment.DueAt)
+                return BadRequest("Đã quá hạn nộp assignment.");
+
+            if (role == "Student")
+            {
+                var approved = await _db.ClassroomStudents.AnyAsync(
+                    cs => cs.ClassroomId == assignment.ClassroomId
+                        && cs.StudentId == studentId
+                        && cs.Status == EnrollmentStatus.Approved,
+                    ct);
+                if (!approved) return Forbid();
+            }
+
+            isLate = now > assignment.DueAt;
+            latePenaltyPercent = isLate ? assignment.LatePenaltyPercent : 0m;
+        }
 
         // 0. Nếu câu hỏi thuộc đề thi của lớp học, sinh viên phải là thành viên đã được duyệt (Approved)
         if (role == "Student" && question.Exam?.ClassroomId is int classId)
@@ -56,18 +105,26 @@ public class SubmissionsController : ControllerBase
         if (role == "Student" && question.Exam is { IsPractice: false } exam)
         {
             var violations = await _db.ProctorLogs.CountAsync(
-                p => p.ExamId == exam.Id && p.StudentId == studentId, ct);
+                p => p.ExamId == exam.Id && p.StudentId == studentId && p.EventType != "AiCodeSuspicion", ct);
             if (violations >= 5)
                 return BadRequest("Bài thi đã bị khóa do vượt quá số lần vi phạm quy chế (>= 5 lần).");
         }
 
-        // 1. Kiểm tra hạn nộp theo giờ Server
+        // 1. Kiểm tra khung giờ kỳ thi & hạn nộp theo giờ Server
+        if (role == "Student" && question.Exam is { EndTime: var endTime, StartTime: var startTime }
+            && endTime > DateTime.MinValue
+            && (now < startTime || now > endTime))
+            return BadRequest("Kỳ thi chưa mở hoặc đã kết thúc.");
+
         if (question.DueAt.HasValue && now > question.DueAt.Value)
             return BadRequest("Đã quá hạn nộp bài.");
 
         // 2. Kiểm tra ngôn ngữ cho phép (với bài Code)
-        if (question.Type == QuestionType.Code && !string.IsNullOrWhiteSpace(req.Language))
+        if (question.Type == QuestionType.Code)
         {
+            if (string.IsNullOrWhiteSpace(req.Language))
+                return BadRequest("Vui lòng chọn ngôn ngữ lập trình.");
+
             var allowed = question.AllowedLanguages.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             if (allowed.Length > 0 && !allowed.Contains(req.Language.Trim(), StringComparer.OrdinalIgnoreCase))
                 return BadRequest($"Ngôn ngữ '{req.Language}' không được phép cho bài này.");
@@ -100,10 +157,33 @@ public class SubmissionsController : ControllerBase
             EssayAnswer = req.EssayAnswer,
             Status = SubmissionStatus.Pending,
             TestVersionUsed = question.TestVersion,
+            AssignmentId = req.AssignmentId,
+            IsLate = isLate,
+            LatePenaltyPercent = latePenaltyPercent,
             SubmittedAt = now
         };
 
         _db.Submissions.Add(submission);
+
+        // Phân tích nghi vấn code AI khi làm bài thi chính thức (không áp dụng lúc ôn tập)
+        if (question.Exam is { IsPractice: false } officialExam && question.Type == QuestionType.Code)
+        {
+            var detector = HttpContext?.RequestServices?.GetService<AiCodeDetectorService>() ?? new AiCodeDetectorService();
+            var suspicion = detector.Analyze(req.SourceCode, req.Language, req.Telemetry);
+            if (suspicion.Level != "None")
+            {
+                _db.ProctorLogs.Add(new ProctorLog
+                {
+                    ExamId = officialExam.Id,
+                    StudentId = studentId,
+                    EventType = "AiCodeSuspicion",
+                    Details = $"[{suspicion.Score}% - {suspicion.Level}] Câu #{question.Id}: {string.Join("; ", suspicion.Reasons)}",
+                    IpAddress = HttpContext?.Connection.RemoteIpAddress?.ToString(),
+                    CreatedAt = now
+                });
+            }
+        }
+
         await _db.SaveChangesAsync(ct);
 
         var queuePos = await _queue.EnqueueAsync(submission.Id, ct);
@@ -143,7 +223,11 @@ public class SubmissionsController : ControllerBase
         return Ok(new { res.Status, res.Output, res.Error, res.ElapsedMs });
     }
 
-    public record UploadSubmissionRequest(int QuestionId, string? Language, IFormFile File);
+    public record UploadSubmissionRequest(
+        int QuestionId,
+        string? Language,
+        IFormFile File,
+        int? AssignmentId = null);
 
     [HttpPost("upload")]
     [EnableRateLimiting("SubmitPolicy")]
@@ -180,20 +264,19 @@ public class SubmissionsController : ControllerBase
             using var reader = new StreamReader(req.File.OpenReadStream());
             var sourceCode = await reader.ReadToEndAsync(ct);
             return await Submit(
-                new CreateSubmissionRequest(req.QuestionId, 0, lang, sourceCode, null),
+                new CreateSubmissionRequest(req.QuestionId, 0, lang, sourceCode, null, req.AssignmentId),
                 ct);
         }
 
-        var uploadDir = @"D:\Web-ChamThi\storage\submissions";
-        Directory.CreateDirectory(uploadDir);
-        var savedPath = Path.Combine(uploadDir, $"{Guid.NewGuid():N}{ext}");
+        Directory.CreateDirectory(_submissionDir);
+        var savedPath = Path.Combine(_submissionDir, $"{Guid.NewGuid():N}{ext}");
         await using (var fs = new FileStream(savedPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
         {
             await req.File.CopyToAsync(fs, ct);
         }
 
         var res = await Submit(
-            new CreateSubmissionRequest(req.QuestionId, 0, lang, $"[File stored on disk: {req.File.FileName}]", null),
+            new CreateSubmissionRequest(req.QuestionId, 0, lang, $"[File stored on disk: {req.File.FileName}]", null, req.AssignmentId),
             ct);
 
         if (res is AcceptedResult accepted && accepted.Value is not null)

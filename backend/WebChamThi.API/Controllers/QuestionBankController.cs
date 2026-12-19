@@ -256,6 +256,71 @@ public class QuestionBankController : ControllerBase
         return Ok(new { DeletedId = id });
     }
 
+    // Import hàng loạt câu hỏi từ JSON / CSV / Excel để giảng viên không phải nhập tay
+    [HttpPost("import")]
+    [Authorize(Roles = "Teacher,Admin")]
+    public async Task<IActionResult> ImportQuestions([FromBody] List<CreateBankQuestionRequest> items, CancellationToken ct)
+    {
+        if (items is null || items.Count == 0)
+            return BadRequest("Danh sách câu hỏi import trống.");
+
+        var createdIds = new List<int>();
+        foreach (var req in items)
+        {
+            if (string.IsNullOrWhiteSpace(req.Title)) continue;
+
+            Enum.TryParse<QuestionDifficulty>(req.Difficulty, true, out var diff);
+            Enum.TryParse<OutputCompareMode>(req.CompareMode, true, out var cmpMode);
+
+            var q = new Question
+            {
+                ExamId = null,
+                SubjectId = req.SubjectId,
+                IsInBank = true,
+                Title = req.Title.Trim(),
+                Content = req.Content ?? "",
+                Type = QuestionType.Code,
+                Difficulty = diff,
+                Tags = req.Tags,
+                MaxScore = req.MaxScore > 0 ? req.MaxScore : 10m,
+                AllowedLanguages = string.IsNullOrWhiteSpace(req.AllowedLanguages) ? "cpp,python,sql" : req.AllowedLanguages,
+                MaxSubmissions = req.MaxSubmissions,
+                DueAt = req.DueAt,
+                CompareMode = cmpMode,
+                FloatEpsilon = req.FloatEpsilon,
+                CheckerScript = req.CheckerScript
+            };
+
+            _db.Questions.Add(q);
+            await _db.SaveChangesAsync(ct);
+
+            if (req.TestCases is not null && req.TestCases.Count > 0)
+            {
+                foreach (var tc in req.TestCases)
+                {
+                    var (inInline, inPath) = await _storage.SaveContentAsync(q.Id, "in", tc.Input ?? "", ct);
+                    var (outInline, outPath) = await _storage.SaveContentAsync(q.Id, "out", tc.ExpectedOutput ?? "", ct);
+                    q.TestCases.Add(new TestCase
+                    {
+                        Input = inInline,
+                        InputFilePath = inPath,
+                        ExpectedOutput = outInline,
+                        ExpectedOutputFilePath = outPath,
+                        IsHidden = tc.IsHidden,
+                        TimeLimitMs = tc.TimeLimitMs > 0 ? tc.TimeLimitMs : 2000,
+                        MemoryLimitMb = tc.MemoryLimitMb > 0 ? tc.MemoryLimitMb : 256,
+                        Weight = tc.Weight > 0 ? tc.Weight : 1m
+                    });
+                }
+                await _db.SaveChangesAsync(ct);
+            }
+
+            createdIds.Add(q.Id);
+        }
+
+        return Ok(new { ImportedCount = createdIds.Count, QuestionIds = createdIds });
+    }
+
     // Khu ôn luyện tự do cho Sinh viên (ẩn test case ẩn)
     [HttpGet("practice")]
     public async Task<IActionResult> GetPracticeProblems([FromQuery] int? subjectId, CancellationToken ct)

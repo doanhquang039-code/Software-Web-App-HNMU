@@ -308,6 +308,300 @@ public static class DbSeeder
                         IsHidden = false
                     }
                 }
+            },
+
+            // --- Lập trình cơ bản (CS101) ---
+            new()
+            {
+                Title = "Kiểm tra chuỗi đối xứng (Palindrome)",
+                Content = "Nhập một chuỗi s không chứa khoảng trắng. In ra YES nếu s đọc xuôi và ngược giống nhau, ngược lại in NO.",
+                SubjectId = subBasic.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Easy,
+                Tags = "Basic,String",
+                IsInBank = true,
+                MaxScore = 10m,
+                TestCases = new List<TestCase>
+                {
+                    new() { Input = "radar", ExpectedOutput = "YES", IsHidden = false },
+                    new() { Input = "hello", ExpectedOutput = "NO", IsHidden = true },
+                    new() { Input = "madam", ExpectedOutput = "YES", IsHidden = true }
+                }
+            },
+            new()
+            {
+                Title = "Tổng các chữ số của N",
+                Content = "Nhập số nguyên không âm N (0 <= N <= 10^18). Tính và in ra tổng các chữ số của N.",
+                SubjectId = subBasic.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Easy,
+                Tags = "Basic,Loop,Math",
+                IsInBank = true,
+                MaxScore = 10m,
+                TestCases = new List<TestCase>
+                {
+                    new() { Input = "12345", ExpectedOutput = "15", IsHidden = false },
+                    new() { Input = "908", ExpectedOutput = "17", IsHidden = true },
+                    new() { Input = "0", ExpectedOutput = "0", IsHidden = true }
+                }
+            },
+            new()
+            {
+                Title = "Tìm UCLN và BCNN (GCD & LCM)",
+                Content = "Nhập 2 số nguyên dương a và b (1 <= a, b <= 10^9). In ra UCLN và BCNN cách nhau bởi 1 khoảng trắng.",
+                SubjectId = subBasic.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Easy,
+                Tags = "Basic,Math,GCD",
+                IsInBank = true,
+                MaxScore = 10m,
+                TestCases = new List<TestCase>
+                {
+                    new() { Input = "12 18", ExpectedOutput = "6 36", IsHidden = false },
+                    new() { Input = "7 5", ExpectedOutput = "1 35", IsHidden = true }
+                }
+            },
+            new()
+            {
+                Title = "Ký tự xuất hiện nhiều nhất",
+                Content = "Nhập chuỗi chỉ gồm chữ cái thường. In ra ký tự xuất hiện nhiều lần nhất và số lần xuất hiện (cách nhau bởi khoảng trắng). Nếu bằng nhau, chọn ký tự nhỏ hơn theo thứ tự từ điển.",
+                SubjectId = subBasic.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Medium,
+                Tags = "Basic,String,Hash Table",
+                IsInBank = true,
+                MaxScore = 10m,
+                TestCases = new List<TestCase>
+                {
+                    new() { Input = "abcbba", ExpectedOutput = "b 3", IsHidden = false },
+                    new() { Input = "bca", ExpectedOutput = "a 1", IsHidden = true }
+                }
+            },
+
+            // --- Lập trình hướng đối tượng (OOP201) ---
+            new()
+            {
+                Title = "OOP: Hệ thống Tài khoản Ngân hàng (Encapsulation)",
+                Content = "Xây dựng lớp BankAccount quản lý số dư (balance). Nhập số dư ban đầu B và N giao dịch. Mỗi giao dịch có dạng 'DEPOSIT x' (nạp x) hoặc 'WITHDRAW x' (rút x nếu x <= số dư, ngược lại bỏ qua). In ra số dư cuối cùng.",
+                SubjectId = subOop.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Easy,
+                Tags = "OOP,Class,Encapsulation",
+                IsInBank = true,
+                MaxScore = 10m,
+                TestCases = new List<TestCase>
+                {
+                    new() { Input = "1000 3\nDEPOSIT 500\nWITHDRAW 300\nWITHDRAW 2000", ExpectedOutput = "1200", IsHidden = false },
+                    new() { Input = "500 2\nWITHDRAW 600\nDEPOSIT 250", ExpectedOutput = "750", IsHidden = true }
+                }
+            },
+            new()
+            {
+                Title = "OOP: Quản lý Hình học (Abstract & Polymorphism)",
+                Content = "Thiết kế lớp trừu tượng Shape với phương thức area() và 2 lớp con Rectangle(w, h), Square(a).\nInput: Dòng 1 nhập N hình. N dòng tiếp theo: loại 'R w h' hoặc 'S a'.\nOutput: In ra tổng diện tích của N hình.",
+                SubjectId = subOop.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Medium,
+                Tags = "OOP,Abstract,Polymorphism",
+                IsInBank = true,
+                MaxScore = 10m,
+                TestCases = new List<TestCase>
+                {
+                    new() { Input = "2\nR 4 5\nS 3", ExpectedOutput = "29", IsHidden = false },
+                    new() { Input = "3\nS 2\nS 4\nR 3 6", ExpectedOutput = "38", IsHidden = true }
+                }
+            },
+            new()
+            {
+                Title = "OOP: Tìm Sinh viên có tổng điểm cao nhất",
+                Content = "Xây dựng lớp Student(name, math, physics, chem) với phương thức totalScore(). Nhập N và thông tin N sinh viên. In ra tên sinh viên có tổng điểm cao nhất (nếu bằng nhau chọn người đầu tiên).",
+                SubjectId = subOop.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Easy,
+                Tags = "OOP,Class,Array",
+                IsInBank = true,
+                MaxScore = 10m,
+                TestCases = new List<TestCase>
+                {
+                    new() { Input = "2\nAn 8 9 7\nBinh 9 9 8", ExpectedOutput = "Binh", IsHidden = false },
+                    new() { Input = "3\nHoa 7 8 9\nMinh 9 8 7\nLan 6 7 8", ExpectedOutput = "Hoa", IsHidden = true }
+                }
+            },
+
+            // --- DSA & Đấu trường ICPC (IT101) ---
+            new()
+            {
+                Title = "DSA: Two Sum (Tìm cặp chỉ số có tổng bằng K)",
+                Content = "Dòng 1 nhập N và K. Dòng 2 nhập N số nguyên. In ra 2 chỉ số (0-based, i < j) sao cho a[i] + a[j] = K (đảm bảo luôn có đúng 1 nghiệm).",
+                SubjectId = subAlgo.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Easy,
+                Tags = "DSA,Array,Hash Table,ICPC",
+                IsInBank = true,
+                MaxScore = 10m,
+                TestCases = new List<TestCase>
+                {
+                    new() { Input = "4 9\n2 7 11 15", ExpectedOutput = "0 1", IsHidden = false },
+                    new() { Input = "3 6\n3 2 4", ExpectedOutput = "1 2", IsHidden = true }
+                }
+            },
+            new()
+            {
+                Title = "DSA: Tổng đoạn con liên tiếp lớn nhất (Kadane)",
+                Content = "Dòng 1 nhập N (1 <= N <= 10^5). Dòng 2 nhập N số nguyên. Tìm và in ra tổng lớn nhất của một đoạn con liên tiếp khác rỗng.",
+                SubjectId = subAlgo.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Medium,
+                Tags = "DSA,Array,DP,ICPC",
+                IsInBank = true,
+                MaxScore = 10m,
+                TestCases = new List<TestCase>
+                {
+                    new() { Input = "8\n-2 1 -3 4 -1 2 1 -5", ExpectedOutput = "6", IsHidden = false },
+                    new() { Input = "3\n-5 -2 -8", ExpectedOutput = "-2", IsHidden = true }
+                }
+            },
+            new()
+            {
+                Title = "DSA: Sắp xếp lịch họp tối đa (Greedy)",
+                Content = "Có N cuộc họp, cuộc họp i diễn ra từ thời điểm start[i] đến end[i]. Hai cuộc họp không chồng chéo nếu end[i] <= start[j]. In ra số lượng cuộc họp tối đa có thể tham gia.",
+                SubjectId = subAlgo.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Medium,
+                Tags = "DSA,Greedy,Sorting,ICPC",
+                IsInBank = true,
+                MaxScore = 10m,
+                TestCases = new List<TestCase>
+                {
+                    new() { Input = "4\n1 3\n2 4\n3 5\n0 6", ExpectedOutput = "2", IsHidden = false },
+                    new() { Input = "5\n1 2\n3 4\n0 6\n5 7\n8 9", ExpectedOutput = "4", IsHidden = true }
+                }
+            },
+            new()
+            {
+                Title = "DSA: Dãy con tăng dài nhất (LIS)",
+                Content = "Dòng 1 nhập N (1 <= N <= 10^4). Dòng 2 nhập N số nguyên. In ra độ dài dãy con tăng nghiêm ngặt dài nhất.",
+                SubjectId = subAlgo.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Medium,
+                Tags = "DSA,DP,Binary Search,ICPC",
+                IsInBank = true,
+                MaxScore = 10m,
+                TestCases = new List<TestCase>
+                {
+                    new() { Input = "8\n10 9 2 5 3 7 101 18", ExpectedOutput = "4", IsHidden = false },
+                    new() { Input = "5\n5 4 3 2 1", ExpectedOutput = "1", IsHidden = true }
+                }
+            },
+            new()
+            {
+                Title = "DSA: Bài toán Cái túi 0/1 (Knapsack DP)",
+                Content = "Có N đồ vật và cái túi sức chứa W. N dòng tiếp theo nhập trọng lượng w[i] và giá trị v[i]. In ra tổng giá trị lớn nhất có thể mang theo mà tổng trọng lượng <= W.",
+                SubjectId = subAlgo.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Hard,
+                Tags = "DSA,DP,ICPC",
+                IsInBank = true,
+                MaxScore = 15m,
+                TestCases = new List<TestCase>
+                {
+                    new() { Input = "3 50\n10 60\n20 100\n30 120", ExpectedOutput = "220", IsHidden = false },
+                    new() { Input = "4 7\n1 1\n3 4\n4 5\n5 7", ExpectedOutput = "9", IsHidden = true }
+                }
+            },
+            new()
+            {
+                Title = "DSA: Đường đi ngắn nhất trên lưới (BFS)",
+                Content = "Cho lưới R x C gồm 0 (đường đi) và 1 (tường). Xuất phát tại (0, 0) cần đi đến (R-1, C-1) theo 4 hướng. In ra số bước ít nhất, hoặc -1 nếu không thể đi đến.",
+                SubjectId = subAlgo.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Hard,
+                Tags = "DSA,Graph,BFS,ICPC",
+                IsInBank = true,
+                MaxScore = 15m,
+                TestCases = new List<TestCase>
+                {
+                    new() { Input = "3 3\n0 0 0\n1 1 0\n0 0 0", ExpectedOutput = "4", IsHidden = false },
+                    new() { Input = "2 2\n0 1\n1 0", ExpectedOutput = "-1", IsHidden = true }
+                }
+            },
+            new()
+            {
+                Title = "DSA: Đếm số thành phần liên thông (DFS / DSU)",
+                Content = "Cho đồ thị vô hướng gồm N đỉnh (1..N) và M cạnh. M dòng tiếp theo nhập u v. Đếm và in ra số thành phần liên thông của đồ thị.",
+                SubjectId = subAlgo.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Hard,
+                Tags = "DSA,Graph,DFS,ICPC",
+                IsInBank = true,
+                MaxScore = 15m,
+                TestCases = new List<TestCase>
+                {
+                    new() { Input = "5 3\n1 2\n2 3\n4 5", ExpectedOutput = "2", IsHidden = false },
+                    new() { Input = "4 0", ExpectedOutput = "4", IsHidden = true }
+                }
+            },
+
+            // --- Cơ sở dữ liệu SQL (DB101) ---
+            new()
+            {
+                Title = "SQL: Khách hàng chưa từng đặt hàng (LEFT JOIN)",
+                Content = "Cho bảng Customers(Id, Name) và Orders(Id, CustomerId). Viết câu lệnh SQL lấy Name của các khách hàng chưa từng có đơn hàng nào, sắp xếp theo Customers.Id tăng dần.",
+                SubjectId = subSql.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Easy,
+                Tags = "SQL,LEFT JOIN,Subquery",
+                IsInBank = true,
+                MaxScore = 10m,
+                TestCases = new List<TestCase>
+                {
+                    new()
+                    {
+                        Input = "CREATE TABLE Customers (Id INT, Name TEXT); CREATE TABLE Orders (Id INT, CustomerId INT); INSERT INTO Customers VALUES (1,'An'),(2,'Binh'),(3,'Chi'); INSERT INTO Orders VALUES (10,1),(11,1);",
+                        ExpectedOutput = "Binh\nChi",
+                        IsHidden = false
+                    }
+                }
+            },
+            new()
+            {
+                Title = "SQL: Top 3 sản phẩm doanh thu cao nhất",
+                Content = "Cho bảng Products(Id, Name, Price) và OrderItems(Id, ProductId, Qty). Viết câu lệnh SQL lấy Name và tổng doanh thu (SUM(Price * Qty)) của Top 3 sản phẩm có doanh thu cao nhất, sắp xếp giảm dần theo doanh thu.",
+                SubjectId = subSql.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Medium,
+                Tags = "SQL,JOIN,GROUP BY,ORDER BY",
+                IsInBank = true,
+                MaxScore = 10m,
+                TestCases = new List<TestCase>
+                {
+                    new()
+                    {
+                        Input = "CREATE TABLE Products (Id INT, Name TEXT, Price INT); CREATE TABLE OrderItems (Id INT, ProductId INT, Qty INT); INSERT INTO Products VALUES (1,'Laptop',1000),(2,'Mouse',50),(3,'Monitor',300),(4,'Key',100); INSERT INTO OrderItems VALUES (1,1,2),(2,2,10),(3,3,4),(4,4,1);",
+                        ExpectedOutput = "Laptop|2000\nMonitor|1200\nMouse|500",
+                        IsHidden = false
+                    }
+                }
+            },
+            new()
+            {
+                Title = "SQL: Phòng ban có tổng quỹ lương >= 3000 (HAVING)",
+                Content = "Cho bảng Departments(Id, Name) và Employees(Id, Name, DeptId, Salary). Viết câu lệnh SQL lấy Name của phòng ban và tổng lương (SUM(Salary)) đối với các phòng ban có tổng lương >= 3000, sắp xếp theo tổng lương giảm dần.",
+                SubjectId = subSql.Id,
+                Type = QuestionType.Code,
+                Difficulty = QuestionDifficulty.Hard,
+                Tags = "SQL,JOIN,GROUP BY,HAVING",
+                IsInBank = true,
+                MaxScore = 10m,
+                TestCases = new List<TestCase>
+                {
+                    new()
+                    {
+                        Input = "CREATE TABLE Departments (Id INT, Name TEXT); CREATE TABLE Employees (Id INT, Name TEXT, DeptId INT, Salary INT); INSERT INTO Departments VALUES (1,'IT'),(2,'HR'); INSERT INTO Employees VALUES (1,'A',1,2000),(2,'B',1,1800),(3,'C',2,1000);",
+                        ExpectedOutput = "IT|3800",
+                        IsHidden = false
+                    }
+                }
             }
         };
 

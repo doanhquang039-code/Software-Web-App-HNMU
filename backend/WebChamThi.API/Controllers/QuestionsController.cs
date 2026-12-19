@@ -12,7 +12,13 @@ namespace WebChamThi.API.Controllers;
 public class QuestionsController : ControllerBase
 {
     private readonly AppDbContext _db;
-    public QuestionsController(AppDbContext db) => _db = db;
+    private readonly Services.DataScopeService _scope;
+
+    public QuestionsController(AppDbContext db, Services.DataScopeService? scope = null)
+    {
+        _db = db;
+        _scope = scope ?? new Services.DataScopeService(db);
+    }
 
     public record CreateTestCaseRequest(
         string Input, string ExpectedOutput,
@@ -21,7 +27,14 @@ public class QuestionsController : ControllerBase
     [HttpPost("{questionId:int}/testcases")]
     public async Task<IActionResult> AddTestCase(int questionId, [FromBody] CreateTestCaseRequest req, CancellationToken ct)
     {
-        if (!await _db.Questions.AnyAsync(q => q.Id == questionId, ct)) return NotFound();
+        var q = await _db.Questions.FirstOrDefaultAsync(x => x.Id == questionId, ct);
+        if (q is null) return NotFound();
+        var uidStr = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        var role = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
+        if (q.ExamId.HasValue && int.TryParse(uidStr, out var uid)
+            && !await _scope.CanManageExamAsync(uid, role, q.ExamId.Value, ct))
+            return Forbid();
+
         var tc = new TestCase
         {
             QuestionId = questionId,
@@ -31,9 +44,10 @@ public class QuestionsController : ControllerBase
             TimeLimitMs = req.TimeLimitMs,
             MemoryLimitMb = req.MemoryLimitMb
         };
+        q.TestVersion++;
         _db.TestCases.Add(tc);
         await _db.SaveChangesAsync(ct);
-        return Ok(new { tc.Id });
+        return Ok(new { tc.Id, q.TestVersion });
     }
 }
 

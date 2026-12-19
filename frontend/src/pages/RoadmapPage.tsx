@@ -43,16 +43,17 @@ export default function RoadmapPage() {
   const { t } = useI18n();
   const [goal, setGoal] = useState<'pass' | 'high'>('pass');
   const [data, setData] = useState<RoadmapData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loadedGoal, setLoadedGoal] = useState<'pass' | 'high' | null>(null);
 
   useEffect(() => {
-    setLoading(true);
+    let active = true;
     api.get(`/api/roadmap?goal=${goal}`)
-      .then(r => setData(r.data))
-      .finally(() => setLoading(false));
+      .then(r => { if (active) setData(r.data); })
+      .finally(() => { if (active) setLoadedGoal(goal); });
+    return () => { active = false; };
   }, [goal]);
 
-  if (loading) return <div style={{ textAlign: 'center', padding: '3rem' }}><span className="spinner" /></div>;
+  if (loadedGoal !== goal) return <div style={{ textAlign: 'center', padding: '3rem' }}><span className="spinner" /></div>;
   if (!data) return <div className="card">Không tải được lộ trình ôn luyện.</div>;
 
   const overallPct = data.totalBankQuestions > 0

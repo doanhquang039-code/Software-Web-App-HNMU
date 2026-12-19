@@ -129,5 +129,66 @@ public class DataScopeTests
         var res = await ctrl.Submit(new SubmissionsController.CreateSubmissionRequest(1, 77, "cpp", "int main(){}", null), CancellationToken.None);
         Assert.IsType<BadRequestObjectResult>(res);
     }
+
+    [Fact]
+    public async Task Student_CannotSubmitToExpiredExam_OrWithEmptyLanguageForCode()
+    {
+        await using var db = CreateDb();
+        db.Exams.Add(new Exam
+        {
+            Id = 1, Title = "Closed", IsPractice = false, CreatedById = 1,
+            StartTime = DateTime.UtcNow.AddDays(-2), EndTime = DateTime.UtcNow.AddHours(-1)
+        });
+        db.Questions.AddRange(
+            new Question { Id = 1, ExamId = 1, Title = "Exp", Type = QuestionType.MultipleChoice, CorrectOption = "A" },
+            new Question { Id = 2, Title = "CodeQ", Type = QuestionType.Code, AllowedLanguages = "python" }
+        );
+        await db.SaveChangesAsync();
+
+        var ctrl = new SubmissionsController(db, new SubmissionQueue()) { ControllerContext = FakeUser(50, "Student") };
+        Assert.IsType<BadRequestObjectResult>(await ctrl.Submit(
+            new SubmissionsController.CreateSubmissionRequest(1, 50, null, null, "A"), CancellationToken.None));
+        Assert.IsType<BadRequestObjectResult>(await ctrl.Submit(
+            new SubmissionsController.CreateSubmissionRequest(2, 50, "", "print(1)", null), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Teacher_CannotManageOtherTeachersExamOrClassroomScoreboardLeak()
+    {
+        await using var db = CreateDb();
+        db.Classrooms.Add(new Classroom { Id = 1, Code = "C1", JoinCode = "AAA111", Name = "L1", TeacherId = 1 });
+        db.Exams.Add(new Exam
+        {
+            Id = 1, Title = "T1 Exam", ClassroomId = 1, CreatedById = 1,
+            StartTime = DateTime.UtcNow.AddHours(-1), EndTime = DateTime.UtcNow.AddHours(1)
+        });
+        await db.SaveChangesAsync();
+
+        var t2Ctrl = new ExamsController(db) { ControllerContext = FakeUser(2, "Teacher") };
+        Assert.IsType<ForbidResult>(await t2Ctrl.Create(
+            new CreateExamRequest("Hijack", null, null, DateTime.UtcNow, DateTime.UtcNow.AddHours(1), 60, 1), CancellationToken.None));
+        Assert.IsType<ForbidResult>(await t2Ctrl.AddQuestion(1,
+            new CreateQuestionRequest("Q", "C", "MultipleChoice", 10, null, "A", null), CancellationToken.None));
+        Assert.IsType<ForbidResult>(await t2Ctrl.GenerateVariants(1,
+            new GenerateVariantsRequest(), CancellationToken.None));
+
+        var studentCtrl = new ExamsController(db) { ControllerContext = FakeUser(99, "Student") };
+        Assert.IsType<ForbidResult>(await studentCtrl.GetScoreboard(1, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Admin_ChangeRole_RejectsNumericOrUndefinedRole()
+    {
+        await using var db = CreateDb();
+        db.Users.Add(new User { Id = 10, Username = "u", Role = UserRole.Student });
+        await db.SaveChangesAsync();
+
+        var ctrl = new AdminController(db) { ControllerContext = FakeUser(1, "Admin") };
+        Assert.IsType<BadRequestObjectResult>(await ctrl.ChangeRole(10, new AdminController.ChangeRoleRequest("99"), CancellationToken.None));
+        Assert.IsType<BadRequestObjectResult>(await ctrl.ChangeRole(10, new AdminController.ChangeRoleRequest("0"), CancellationToken.None));
+        Assert.IsType<BadRequestObjectResult>(await ctrl.ChangeRole(10, new AdminController.ChangeRoleRequest("SuperHacker"), CancellationToken.None));
+        Assert.IsType<OkObjectResult>(await ctrl.ChangeRole(10, new AdminController.ChangeRoleRequest("Teacher"), CancellationToken.None));
+        Assert.Equal(UserRole.Teacher, (await db.Users.FindAsync(10))!.Role);
+    }
 }
 
