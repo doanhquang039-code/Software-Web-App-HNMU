@@ -209,6 +209,59 @@ public class DockerCodeRunner
         }
     }
 
+    // Chạy 1 lời giải mẫu qua nhiều Input (chỉ biên dịch 1 lần khi chạy local) để tự sinh ExpectedOutput / kiểm tra bộ test
+    public async Task<List<(string Status, string Output, string? Error, int ElapsedMs)>> RunBatchInputsAsync(
+        string language,
+        string sourceCode,
+        IReadOnlyList<(string Input, int TimeLimitMs, int MemoryLimitMb)> inputs,
+        CancellationToken ct = default)
+    {
+        if (inputs.Count == 0) return new();
+
+        if (UseRemoteRunner)
+        {
+            var remoteResults = new List<(string, string, string?, int)>(inputs.Count);
+            foreach (var item in inputs)
+                remoteResults.Add(await RunCustomRemoteAsync(language, sourceCode, item.Input, ct));
+            return remoteResults;
+        }
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "webchamthi", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var spec = ResolveLanguage(language);
+            await File.WriteAllTextAsync(Path.Combine(tempDir, spec.FileName), sourceCode, ct);
+
+            var compileErr = await CompileIfNeededAsync(tempDir, spec, ct);
+            if (compileErr is not null)
+            {
+                return inputs
+                    .Select(_ => (compileErr.Value.Status.ToString(), "", (string?)compileErr.Value.Message, 0))
+                    .ToList();
+            }
+
+            var results = new List<(string, string, string?, int)>(inputs.Count);
+            foreach (var item in inputs)
+            {
+                var mem = Math.Clamp(item.MemoryLimitMb > 0 ? item.MemoryLimitMb : 256, 64, 512);
+                var tl = Math.Clamp(item.TimeLimitMs > 0 ? item.TimeLimitMs : 2000, 200, 10000);
+                var res = await ExecDockerAsync(tempDir, mem, tl, spec.Image, spec.BuildRunCommand(mem), item.Input, ct);
+
+                if (res.TimedOut) results.Add(("TimeLimitExceeded", "", $"Vượt quá {tl}ms", res.ElapsedMs));
+                else if (res.ExitCode == 137) results.Add(("MemoryLimitExceeded", "", $"Vượt quá {mem}MB", res.ElapsedMs));
+                else if (res.ExitCode != 0) results.Add(("RuntimeError", res.Stdout, res.Stderr, res.ElapsedMs));
+                else results.Add(("Success", res.Stdout, null, res.ElapsedMs));
+            }
+            return results;
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+                Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     private static async Task<(SubmissionStatus Status, string Message)?> CompileIfNeededAsync(
         string tempDir, SandboxLanguageSpec spec, CancellationToken ct)
     {

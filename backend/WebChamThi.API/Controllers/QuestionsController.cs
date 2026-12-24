@@ -22,7 +22,7 @@ public class QuestionsController : ControllerBase
 
     public record CreateTestCaseRequest(
         string Input, string ExpectedOutput,
-        bool IsHidden = true, int TimeLimitMs = 2000, int MemoryLimitMb = 256);
+        bool IsHidden = true, int TimeLimitMs = 2000, int MemoryLimitMb = 256, decimal Weight = 1m);
 
     [HttpPost("{questionId:int}/testcases")]
     public async Task<IActionResult> AddTestCase(int questionId, [FromBody] CreateTestCaseRequest req, CancellationToken ct)
@@ -42,7 +42,8 @@ public class QuestionsController : ControllerBase
             ExpectedOutput = req.ExpectedOutput,
             IsHidden = req.IsHidden,
             TimeLimitMs = req.TimeLimitMs,
-            MemoryLimitMb = req.MemoryLimitMb
+            MemoryLimitMb = req.MemoryLimitMb,
+            Weight = req.Weight > 0 ? req.Weight : 1m
         };
         q.TestVersion++;
         _db.TestCases.Add(tc);

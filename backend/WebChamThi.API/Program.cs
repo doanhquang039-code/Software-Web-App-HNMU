@@ -83,6 +83,7 @@ builder.Services.AddSingleton<TestCaseStorageService>();
 builder.Services.AddSingleton<PlagiarismService>();
 builder.Services.AddSingleton<AiCodeDetectorService>();
 builder.Services.AddSingleton<SqlGraderService>();
+builder.Services.AddSingleton<TestCaseSuggestionService>();
 builder.Services.AddSingleton<DockerCodeRunner>(sp => new DockerCodeRunner(
     sp.GetRequiredService<TestCaseStorageService>(),
     sp.GetRequiredService<IConfiguration>(),
@@ -142,21 +143,31 @@ var authBuilder = builder.Services.AddAuthentication(options =>
 
 if (!sandboxRunnerEnabled)
 {
-    authBuilder
-        .AddGoogle(options =>
+    var googleClientId = builder.Configuration["Authentication:Google:ClientId"];
+    var googleClientSecret = builder.Configuration["Authentication:Google:ClientSecret"];
+    if (!string.IsNullOrWhiteSpace(googleClientId) && !string.IsNullOrWhiteSpace(googleClientSecret))
+    {
+        authBuilder.AddGoogle(options =>
         {
-            options.ClientId = builder.Configuration["Authentication:Google:ClientId"]!;
-            options.ClientSecret = builder.Configuration["Authentication:Google:ClientSecret"]!;
+            options.ClientId = googleClientId;
+            options.ClientSecret = googleClientSecret;
             options.CallbackPath = "/signin-google";
             options.SignInScheme = "ExternalCookies";
-        })
-        .AddMicrosoftAccount(options =>
+        });
+    }
+
+    var msClientId = builder.Configuration["Authentication:Microsoft:ClientId"];
+    var msClientSecret = builder.Configuration["Authentication:Microsoft:ClientSecret"];
+    if (!string.IsNullOrWhiteSpace(msClientId) && !string.IsNullOrWhiteSpace(msClientSecret))
+    {
+        authBuilder.AddMicrosoftAccount(options =>
         {
-            options.ClientId = builder.Configuration["Authentication:Microsoft:ClientId"]!;
-            options.ClientSecret = builder.Configuration["Authentication:Microsoft:ClientSecret"]!;
+            options.ClientId = msClientId;
+            options.ClientSecret = msClientSecret;
             options.CallbackPath = "/signin-microsoft";
             options.SignInScheme = "ExternalCookies";
         });
+    }
 }
 builder.Services.AddAuthorization();
 
@@ -195,11 +206,14 @@ app.UseExceptionHandler(errApp =>
     });
 });
 
-// Đọc IP thật từ Nginx / Load Balancer (X-Forwarded-For, X-Forwarded-Proto)
-app.UseForwardedHeaders(new ForwardedHeadersOptions
+// Đọc IP thật & giao thức HTTPS từ Caddy / Nginx / Load Balancer
+var forwardedOpts = new ForwardedHeadersOptions
 {
     ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
-});
+};
+forwardedOpts.KnownNetworks.Clear();
+forwardedOpts.KnownProxies.Clear();
+app.UseForwardedHeaders(forwardedOpts);
 
 app.UseCors("Frontend");
 app.UseAuthentication();
@@ -224,7 +238,7 @@ if (!sandboxRunnerEnabled)
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     await db.Database.MigrateAsync();
 
-    if (app.Environment.IsDevelopment())
+    if (app.Environment.IsDevelopment() || builder.Configuration.GetValue<bool>("SeedDemoData"))
         await DbSeeder.SeedAsync(db);
 }
 
