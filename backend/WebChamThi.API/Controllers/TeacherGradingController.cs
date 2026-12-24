@@ -296,15 +296,29 @@ public class TeacherGradingController : ControllerBase
     }
 
     [HttpGet("audit-logs")]
-    public async Task<IActionResult> GetAuditLogs(CancellationToken ct)
+    public async Task<IActionResult> GetAuditLogs(
+        [FromQuery] string? action = null,
+        [FromQuery] string? search = null,
+        CancellationToken ct = default)
     {
         var query = _db.AuditLogs.AsNoTracking();
         if (ActorRole != "Admin")
             query = query.Where(a => a.ActorUserId == ActorId);
+        if (!string.IsNullOrWhiteSpace(action))
+            query = query.Where(a => a.Action == action.Trim());
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim().ToLower();
+            query = query.Where(a =>
+                a.ActorUser.Username.ToLower().Contains(term)
+                || a.Action.ToLower().Contains(term)
+                || a.TargetEntity.ToLower().Contains(term)
+                || (a.Details != null && a.Details.ToLower().Contains(term)));
+        }
 
         var logs = await query
             .OrderByDescending(a => a.CreatedAt)
-            .Take(100)
+            .Take(200)
             .Select(a => new
             {
                 a.Id,

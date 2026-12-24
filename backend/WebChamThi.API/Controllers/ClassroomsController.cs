@@ -191,8 +191,61 @@ public class ClassroomsController : ControllerBase
         {
             _db.ClassroomAssistants.Add(new ClassroomAssistant { ClassroomId = id, UserId = user.Id });
         }
+        _db.AuditLogs.Add(new AuditLog
+        {
+            ActorUserId = CurrentUserId,
+            Action = "InviteAssistant",
+            TargetEntity = "Classroom",
+            TargetId = id,
+            Details = $"Invited {user.Username} as TA"
+        });
         await _db.SaveChangesAsync(ct);
         return Ok(new { Message = $"Đã mời {user.Username} làm trợ giảng lớp #{id}." });
+    }
+
+    [HttpGet("{id:int}/assistants")]
+    [Authorize(Roles = "Teacher,TeachingAssistant,Admin")]
+    public async Task<IActionResult> GetAssistants(int id, CancellationToken ct)
+    {
+        if (!await _scope.CanManageClassroomAsync(CurrentUserId, User.FindFirstValue(ClaimTypes.Role), id, ct))
+            return Forbid();
+
+        var list = await _db.ClassroomAssistants.AsNoTracking()
+            .Where(ca => ca.ClassroomId == id)
+            .Select(ca => new
+            {
+                ca.User.Id,
+                ca.User.Username,
+                ca.User.FullName,
+                ca.User.Email,
+                ca.InvitedAt
+            })
+            .ToListAsync(ct);
+        return Ok(list);
+    }
+
+    [HttpDelete("{id:int}/assistants/{userId:int}")]
+    [Authorize(Roles = "Teacher,Admin")]
+    public async Task<IActionResult> RemoveAssistant(int id, int userId, CancellationToken ct)
+    {
+        if (!await _scope.CanManageClassroomAsync(CurrentUserId, User.FindFirstValue(ClaimTypes.Role), id, ct))
+            return Forbid();
+
+        var link = await _db.ClassroomAssistants
+            .FirstOrDefaultAsync(ca => ca.ClassroomId == id && ca.UserId == userId, ct);
+        if (link is null) return NotFound();
+
+        _db.ClassroomAssistants.Remove(link);
+        _db.AuditLogs.Add(new AuditLog
+        {
+            ActorUserId = CurrentUserId,
+            Action = "RemoveAssistant",
+            TargetEntity = "Classroom",
+            TargetId = id,
+            Details = $"Removed TA userId={userId}"
+        });
+        await _db.SaveChangesAsync(ct);
+        return Ok(new { RemovedUserId = userId });
     }
 
     public record ImportStudentsRequest(List<string> Identifiers); // Danh sách username hoặc email

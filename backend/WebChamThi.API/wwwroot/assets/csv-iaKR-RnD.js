@@ -1,0 +1,2 @@
+function e(e){if(e==null)return`""`;let t=String(e);return t.length===0?`""`:`"${([`=`,`+`,`-`,`@`,`	`,`\r`].includes(t[0])?`'${t}`:t).replace(/"/g,`""`)}"`}function t(t,n,r){let i=`\uFEFF${n.map(e).join(`,`)}\n${r.map(t=>t.map(e).join(`,`)).join(`
+`)}`,a=new Blob([i],{type:`text/csv;charset=utf-8;`}),o=URL.createObjectURL(a),s=document.createElement(`a`);s.href=o,s.download=t,s.click(),URL.revokeObjectURL(o)}export{t};

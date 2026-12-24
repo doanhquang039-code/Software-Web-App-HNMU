@@ -76,17 +76,31 @@ public class ExamsController : ControllerBase
         if (classroomId.HasValue)
             query = query.Where(e => e.ClassroomId == classroomId.Value);
 
-        // Sinh viên chỉ thấy đề chung hoặc đề của lớp mình đã được giảng viên duyệt (Approved)
+        // Lọc theo phạm vi vai trò tránh lộ đề thi riêng / đề thi thử người khác / lỗi 403 cho GV
         if (role == "Student")
         {
             var approvedClassIds = _db.ClassroomStudents
                 .Where(cs => cs.StudentId == uid && cs.Status == EnrollmentStatus.Approved)
                 .Select(cs => cs.ClassroomId);
 
-            query = query.Where(e => e.ClassroomId == null || approvedClassIds.Contains(e.ClassroomId.Value));
+            query = query.Where(e =>
+                (e.ClassroomId == null && (!e.IsPractice || e.CreatedById == uid))
+                || (e.ClassroomId.HasValue && approvedClassIds.Contains(e.ClassroomId.Value)));
+        }
+        else if (role == "Teacher")
+        {
+            query = query.Where(e =>
+                e.CreatedById == uid
+                || (e.ClassroomId.HasValue && e.Classroom!.TeacherId == uid));
+        }
+        else if (role == "TeachingAssistant")
+        {
+            query = query.Where(e =>
+                e.ClassroomId.HasValue && e.Classroom!.Assistants.Any(a => a.UserId == uid));
         }
 
         var exams = await query
+            .OrderByDescending(e => e.StartTime)
             .Select(e => new
             {
                 e.Id,
@@ -95,6 +109,8 @@ public class ExamsController : ControllerBase
                 StartTime = DateTime.SpecifyKind(e.StartTime, DateTimeKind.Utc),
                 EndTime = DateTime.SpecifyKind(e.EndTime, DateTimeKind.Utc),
                 e.DurationMinutes,
+                e.IsPractice,
+                e.IsScorePublished,
                 e.SubjectId,
                 SubjectName = e.Subject != null ? e.Subject.Name : null,
                 e.ClassroomId,

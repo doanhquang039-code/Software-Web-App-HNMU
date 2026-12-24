@@ -227,6 +227,29 @@ public class AssignmentsController : ControllerBase
         return Ok(new { AssignmentId = id, QuestionCount = req.Questions.Count });
     }
 
+    [HttpPut("{id:int}/publish")]
+    [Authorize(Roles = "Teacher,TeachingAssistant,Admin")]
+    public async Task<IActionResult> SetPublished(int id, [FromQuery] bool publish = true, CancellationToken ct = default)
+    {
+        if (!await _scope.CanManageAssignmentAsync(ActorId, ActorRole, id, ct))
+            return Forbid();
+
+        var assignment = await _db.Assignments.FindAsync(new object[] { id }, ct);
+        if (assignment is null) return NotFound();
+
+        assignment.IsPublished = publish;
+        _db.AuditLogs.Add(new AuditLog
+        {
+            ActorUserId = ActorId,
+            Action = publish ? "PublishAssignment" : "UnpublishAssignment",
+            TargetEntity = "Assignment",
+            TargetId = id,
+            Details = $"IsPublished = {publish}"
+        });
+        await _db.SaveChangesAsync(ct);
+        return Ok(new { assignment.Id, assignment.IsPublished });
+    }
+
     [HttpGet("{id:int}/gradebook")]
     [Authorize(Roles = "Teacher,TeachingAssistant,Admin")]
     public async Task<IActionResult> GetGradebook(int id, CancellationToken ct)
