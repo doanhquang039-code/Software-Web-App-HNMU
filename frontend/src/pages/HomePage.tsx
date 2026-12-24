@@ -4,6 +4,7 @@ import api from '../utils/api';
 import { getUser } from '../utils/auth';
 import { useI18n } from '../utils/i18n';
 import StudyCalendarWidget from '../components/StudyCalendarWidget';
+import LandingPage from '../components/LandingPage';
 
 interface SummaryData {
   user: { id: number; username: string; fullName: string; email: string; role: string };
@@ -21,7 +22,7 @@ interface SummaryData {
 export default function HomePage() {
   const localUser = getUser();
   const hasUser = Boolean(localUser?.id);
-  const { lang, setLang, t } = useI18n();
+  const { t } = useI18n();
   const [data, setData] = useState<SummaryData | null>(null);
   const [loaded, setLoaded] = useState(false);
   const loading = hasUser && !loaded;
@@ -41,52 +42,7 @@ export default function HomePage() {
     hour < 12 ? t('greetMorning') : hour < 18 ? t('greetAfternoon') : t('greetEvening');
 
   if (!localUser) {
-    return (
-      <div className="login-page">
-        <div className="login-box" style={{ maxWidth: 560, textAlign: 'center', borderRadius: 20, border: '1px solid #e2e8f0', boxShadow: '0 20px 40px -15px rgba(15,23,42,0.08)', position: 'relative' }}>
-          <button
-            onClick={() => setLang(lang === 'vi' ? 'en' : 'vi')}
-            style={{
-              position: 'absolute', top: '1rem', right: '1rem',
-              border: '1px solid #cbd5e1', background: '#f8fafc', color: '#334155',
-              borderRadius: 6, padding: '3px 9px', fontSize: '0.75rem', fontWeight: 700
-            }}
-          >
-            {lang === 'vi' ? 'VI' : 'EN'}
-          </button>
-          <div style={{ fontSize: '2.5rem', marginBottom: '0.5rem' }}>🎓</div>
-          <h1 className="login-title">{t('guestTitle')}</h1>
-          <p className="login-subtitle" style={{ marginBottom: '1.5rem' }}>
-            {t('guestSubtitle')}
-          </p>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.75rem', marginBottom: '1.75rem', textAlign: 'left' }}>
-            <div style={{ background: '#f8fafc', padding: '0.85rem', borderRadius: 12, border: '1px solid #e2e8f0' }}>
-              <div style={{ fontSize: '1.2rem', marginBottom: '0.25rem' }}>🐳</div>
-              <div style={{ fontWeight: 700, fontSize: '0.82rem' }}>{t('guestDockerTitle')}</div>
-              <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{t('guestDockerDesc')}</div>
-            </div>
-            <div style={{ background: '#f8fafc', padding: '0.85rem', borderRadius: 12, border: '1px solid #e2e8f0' }}>
-              <div style={{ fontSize: '1.2rem', marginBottom: '0.25rem' }}>⚡</div>
-              <div style={{ fontWeight: 700, fontSize: '0.82rem' }}>{t('guestRealtimeTitle')}</div>
-              <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{t('guestRealtimeDesc')}</div>
-            </div>
-            <div style={{ background: '#f8fafc', padding: '0.85rem', borderRadius: 12, border: '1px solid #e2e8f0' }}>
-              <div style={{ fontSize: '1.2rem', marginBottom: '0.25rem' }}>🎯</div>
-              <div style={{ fontWeight: 700, fontSize: '0.82rem' }}>{t('guestPlanTitle')}</div>
-              <div style={{ fontSize: '0.74rem', color: '#64748b' }}>{t('guestPlanDesc')}</div>
-            </div>
-          </div>
-          <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', flexWrap: 'wrap' }}>
-            <Link to="/login" className="btn btn-primary" style={{ flex: 1, minWidth: 180, padding: '0.8rem' }}>
-              {t('guestLoginBtn')}
-            </Link>
-            <Link to="/register" className="btn btn-secondary" style={{ padding: '0.8rem 1.25rem' }}>
-              {t('guestRegisterBtn')}
-            </Link>
-          </div>
-        </div>
-      </div>
-    );
+    return <LandingPage />;
   }
 
   const u = data?.user;
