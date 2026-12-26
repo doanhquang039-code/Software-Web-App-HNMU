@@ -1,9 +1,23 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import api from '../utils/api';
+import api, { extractApiError } from '../utils/api';
 
 interface Subject { id: number; code: string; name: string; }
 interface Classroom { id: number; code: string; name: string; }
+interface BankPoolSummary {
+  usedSubjectId?: number | null;
+  allSubjects: boolean;
+  unfilteredTotalCount: number;
+  totalCount: number;
+  totalEasy: number;
+  totalMedium: number;
+  totalHard: number;
+  excludedByClassCount: number;
+  availableCount: number;
+  availableEasy: number;
+  availableMedium: number;
+  availableHard: number;
+}
 interface BankItem {
   id: number;
   title: string;
@@ -61,6 +75,8 @@ export default function CreateExamPage() {
 
   // Tab 1: Smart picker from Question Bank
   const [bankList, setBankList] = useState<BankItem[]>([]);
+  const [poolSubjectId, setPoolSubjectId] = useState('');
+  const [poolSummary, setPoolSummary] = useState<BankPoolSummary | null>(null);
   const [bankSearch, setBankSearch] = useState('');
   const [bankDiff, setBankDiff] = useState('');
   const [bankTag, setBankTag] = useState('');
@@ -84,21 +100,45 @@ export default function CreateExamPage() {
 
   const loadBank = useCallback(() => {
     const params = new URLSearchParams();
-    if (form.subjectId) params.set('subjectId', form.subjectId);
+    if (poolSubjectId) params.set('subjectId', poolSubjectId);
     if (bankDiff) params.set('difficulty', bankDiff);
     if (bankSearch.trim()) params.set('search', bankSearch.trim());
     if (bankTag.trim()) params.set('tag', bankTag.trim());
     const qs = params.toString() ? `?${params.toString()}` : '';
     api.get(`/api/bank/questions${qs}`).then(r => setBankList(r.data)).catch(() => {});
-  }, [form.subjectId, bankDiff, bankSearch, bankTag]);
+  }, [poolSubjectId, bankDiff, bankSearch, bankTag]);
+
+  const loadPoolSummary = useCallback(() => {
+    if (!examId) return;
+    const params = new URLSearchParams();
+    if (poolSubjectId) {
+      params.set('subjectId', poolSubjectId);
+    } else {
+      params.set('allSubjects', 'true');
+    }
+    if (activeTab === 'matrix' && matrix.tags.trim()) {
+      params.set('tags', matrix.tags.trim());
+    } else if (activeTab === 'bank' && bankTag.trim()) {
+      params.set('tags', bankTag.trim());
+    }
+    params.set('excludeRecent', String(excludeRecent));
+    api.get(`/api/exams/${examId}/bank-pool-summary?${params.toString()}`)
+      .then(r => setPoolSummary(r.data))
+      .catch(() => setPoolSummary(null));
+  }, [examId, poolSubjectId, activeTab, matrix.tags, bankTag, excludeRecent]);
 
   useEffect(() => {
     if (step === 'questions' && activeTab === 'bank') loadBank();
   }, [step, activeTab, loadBank]);
 
+  useEffect(() => {
+    if (step === 'questions' && (activeTab === 'bank' || activeTab === 'matrix')) loadPoolSummary();
+  }, [step, activeTab, loadPoolSummary]);
+
   const saveExam = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    setMsg('');
     setErrorMsg('');
     try {
       const { data } = await api.post('/api/exams', {
@@ -109,9 +149,10 @@ export default function CreateExamPage() {
         classroomId: form.classroomId ? Number(form.classroomId) : null
       });
       setExamId(data.id);
+      setPoolSubjectId(form.subjectId);
       setStep('questions');
     } catch (ex: any) {
-      setErrorMsg(ex?.response?.data || 'Không thể tạo đề thi.');
+      setErrorMsg(extractApiError(ex, 'Không thể tạo đề thi.'));
     } finally {
       setSaving(false);
     }
@@ -119,11 +160,13 @@ export default function CreateExamPage() {
 
   const suggestQuestions = async () => {
     if (!examId) return;
+    setMsg('');
     setErrorMsg('');
     setBankWarnings([]);
     try {
       const { data } = await api.post(`/api/exams/${examId}/suggest-questions`, {
-        subjectId: form.subjectId ? Number(form.subjectId) : null,
+        subjectId: poolSubjectId ? Number(poolSubjectId) : null,
+        allSubjects: !poolSubjectId,
         easyCount: suggestCounts.easyCount,
         mediumCount: suggestCounts.mediumCount,
         hardCount: suggestCounts.hardCount,
@@ -133,15 +176,23 @@ export default function CreateExamPage() {
       const added: BankItem[] = data.questions || [];
       setBasket(prev => [...prev, ...added.filter(a => !prev.some(p => p.id === a.id))]);
       setBankWarnings(data.warnings || []);
-      setMsg(`✨ Đã gợi ý thêm ${added.length} câu hỏi cân bằng từ Ngân hàng!`);
+      if (added.length === 0) {
+        const extra = data.excludedByClassCount > 0
+          ? ` (đã loại trừ ${data.excludedByClassCount} câu từng dùng ở đề khác của lớp này)`
+          : '';
+        setErrorMsg(`Không tìm thấy thêm câu hỏi phù hợp để gợi ý${extra}. Hãy thử chọn "Tất cả môn học" hoặc bỏ chọn "Loại trừ câu đã dùng".`);
+      } else {
+        setMsg(`✨ Đã gợi ý thêm ${added.length} câu hỏi cân bằng từ Ngân hàng!`);
+      }
     } catch (ex: any) {
-      setErrorMsg(ex?.response?.data || 'Không gợi ý được câu hỏi.');
+      setErrorMsg(extractApiError(ex, 'Không gợi ý được câu hỏi.'));
     }
   };
 
   const attachBasketToExam = async () => {
     if (!examId || basket.length === 0) return;
     setSaving(true);
+    setMsg('');
     setErrorMsg('');
     try {
       const { data } = await api.post(`/api/exams/${examId}/attach-bank-questions`, {
@@ -151,7 +202,7 @@ export default function CreateExamPage() {
       setMsg(`✅ Đã gắn ${data.questionCount} câu hỏi vào đề thi (Mã ${data.variantCode})!`);
       setTimeout(() => navigate('/exams'), 1200);
     } catch (ex: any) {
-      setErrorMsg(ex?.response?.data || 'Lỗi khi gắn câu hỏi vào đề.');
+      setErrorMsg(extractApiError(ex, 'Lỗi khi gắn câu hỏi vào đề.'));
     } finally {
       setSaving(false);
     }
@@ -160,6 +211,7 @@ export default function CreateExamPage() {
   const runGenerate = async (previewOnly: boolean) => {
     if (!examId) return;
     setSaving(true);
+    setMsg('');
     setErrorMsg('');
     try {
       const { data } = await api.post(`/api/exams/${examId}/generate-variants`, {
@@ -167,7 +219,8 @@ export default function CreateExamPage() {
         easyCount: matrix.easyCount,
         mediumCount: matrix.mediumCount,
         hardCount: matrix.hardCount,
-        subjectId: form.subjectId ? Number(form.subjectId) : null,
+        subjectId: poolSubjectId ? Number(poolSubjectId) : null,
+        allSubjects: !poolSubjectId,
         tags: matrix.tags || null,
         excludeRecentForClassroom: excludeRecent,
         previewOnly
@@ -181,7 +234,8 @@ export default function CreateExamPage() {
         setTimeout(() => navigate('/exams'), 1400);
       }
     } catch (ex: any) {
-      setErrorMsg(ex?.response?.data || 'Ngân hàng câu hỏi chưa đủ câu theo ma trận.');
+      setPreviewVariants([]);
+      setErrorMsg(extractApiError(ex, 'Ngân hàng câu hỏi chưa đủ câu theo ma trận.'));
     } finally {
       setSaving(false);
     }
@@ -329,9 +383,14 @@ export default function CreateExamPage() {
                 </div>
 
                 <div style={{ display: 'flex', gap: '0.45rem', marginBottom: '0.65rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                  <input className="form-input" style={{ flex: 1, minWidth: 150 }} placeholder="🔍 Tìm bài..."
+                  <select className="form-select" style={{ width: 175 }} value={poolSubjectId}
+                    onChange={e => setPoolSubjectId(e.target.value)} title="Nguồn môn học từ Ngân hàng">
+                    <option value="">-- Tất cả môn học --</option>
+                    {subjects.map(s => <option key={s.id} value={s.id}>{s.code} - {s.name}</option>)}
+                  </select>
+                  <input className="form-input" style={{ flex: 1, minWidth: 140 }} placeholder="🔍 Tìm bài..."
                     value={bankSearch} onChange={e => setBankSearch(e.target.value)} />
-                  <input className="form-input" style={{ width: 120 }} placeholder="Tag..."
+                  <input className="form-input" style={{ width: 110 }} placeholder="Tag..."
                     value={bankTag} onChange={e => setBankTag(e.target.value)} />
                   <select className="form-select" style={{ width: 110 }} value={bankDiff} onChange={e => setBankDiff(e.target.value)}>
                     <option value="">Mọi độ khó</option>
@@ -407,26 +466,78 @@ export default function CreateExamPage() {
 
           {activeTab === 'matrix' && (
             <div className="card" style={{ borderColor: '#3b82f6' }}>
-              <h3 style={{ fontSize: '1rem', marginBottom: '0.75rem' }}>🎲 Sinh nhanh nhiều Mã đề từ Ngân hàng câu hỏi</h3>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.75rem' }}>
+                <h3 style={{ fontSize: '1rem', margin: 0 }}>🎲 Sinh nhanh nhiều Mã đề từ Ngân hàng câu hỏi</h3>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.82rem' }}>
+                  <span style={{ color: '#475569' }}>Nguồn môn học:</span>
+                  <select className="form-select" style={{ width: 220 }} value={poolSubjectId}
+                    onChange={e => setPoolSubjectId(e.target.value)}>
+                    <option value="">-- Tất cả môn học --</option>
+                    {subjects.map(s => <option key={s.id} value={s.id}>{s.code} - {s.name}</option>)}
+                  </select>
+                </div>
+              </div>
+
+              {poolSummary && (
+                <div style={{
+                  padding: '0.6rem 0.85rem',
+                  borderRadius: 8,
+                  marginBottom: '0.8rem',
+                  fontSize: '0.82rem',
+                  background: (poolSummary.availableEasy >= matrix.easyCount && poolSummary.availableMedium >= matrix.mediumCount && poolSummary.availableHard >= matrix.hardCount) ? '#ecfdf5' : '#fef2f2',
+                  border: `1px solid ${(poolSummary.availableEasy >= matrix.easyCount && poolSummary.availableMedium >= matrix.mediumCount && poolSummary.availableHard >= matrix.hardCount) ? '#a7f3d0' : '#fecaca'}`,
+                  color: (poolSummary.availableEasy >= matrix.easyCount && poolSummary.availableMedium >= matrix.mediumCount && poolSummary.availableHard >= matrix.hardCount) ? '#065f46' : '#991b1b',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '0.5rem'
+                }}>
+                  <div>
+                    <strong>Kho câu hỏi khả dụng:</strong>{' '}
+                    {poolSummary.availableEasy} Easy · {poolSummary.availableMedium} Medium · {poolSummary.availableHard} Hard
+                    {' '}({poolSummary.availableCount} câu)
+                    {poolSummary.excludedByClassCount > 0 && (
+                      <span> · đã loại trừ <strong>{poolSummary.excludedByClassCount}</strong> câu từng dùng ở đề khác của lớp này</span>
+                    )}
+                    {poolSummary.totalCount === 0 && poolSummary.unfilteredTotalCount > 0 && poolSubjectId && (
+                      <span> · Môn này chưa có câu nào (toàn Ngân hàng có {poolSummary.unfilteredTotalCount} câu)</span>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.4rem' }}>
+                    {poolSubjectId && poolSummary.totalCount === 0 && poolSummary.unfilteredTotalCount > 0 && (
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => setPoolSubjectId('')}>
+                        Chuyển sang Tất cả môn học
+                      </button>
+                    )}
+                    {excludeRecent && poolSummary.excludedByClassCount > 0 && (
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => setExcludeRecent(false)}>
+                        Cho phép dùng lại câu cũ
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '0.75rem', marginBottom: '0.75rem' }}>
                 <div>
                   <label className="form-label">Số mã đề</label>
-                  <input type="number" className="form-input" value={matrix.variantCount}
+                  <input type="number" min={1} max={20} className="form-input" value={matrix.variantCount}
                     onChange={e => setMatrix({ ...matrix, variantCount: Number(e.target.value) })} />
                 </div>
                 <div>
                   <label className="form-label">Số câu Easy</label>
-                  <input type="number" className="form-input" value={matrix.easyCount}
+                  <input type="number" min={0} className="form-input" value={matrix.easyCount}
                     onChange={e => setMatrix({ ...matrix, easyCount: Number(e.target.value) })} />
                 </div>
                 <div>
                   <label className="form-label">Số câu Medium</label>
-                  <input type="number" className="form-input" value={matrix.mediumCount}
+                  <input type="number" min={0} className="form-input" value={matrix.mediumCount}
                     onChange={e => setMatrix({ ...matrix, mediumCount: Number(e.target.value) })} />
                 </div>
                 <div>
                   <label className="form-label">Số câu Hard</label>
-                  <input type="number" className="form-input" value={matrix.hardCount}
+                  <input type="number" min={0} className="form-input" value={matrix.hardCount}
                     onChange={e => setMatrix({ ...matrix, hardCount: Number(e.target.value) })} />
                 </div>
                 <div>

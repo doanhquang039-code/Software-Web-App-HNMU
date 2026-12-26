@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using WebChamThi.API.Data;
 using WebChamThi.API.Models;
+using WebChamThi.API.Services.Grading;
 
 namespace WebChamThi.API.Controllers;
 
@@ -150,6 +151,79 @@ public class ExamsController : ControllerBase
         return Ok(new { exam.Id, exam.Title });
     }
 
+    // Thống kê nhanh nguồn câu hỏi Ngân hàng khả dụng cho đề thi (giải thích rõ lý do nếu bị lọc về 0)
+    [HttpGet("{id:int}/bank-pool-summary")]
+    [Authorize(Roles = "Teacher,Admin")]
+    public async Task<IActionResult> GetBankPoolSummary(
+        int id,
+        [FromQuery] int? subjectId = null,
+        [FromQuery] bool allSubjects = false,
+        [FromQuery] string? tags = null,
+        [FromQuery] bool excludeRecent = true,
+        CancellationToken ct = default)
+    {
+        var uid = int.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
+        var role = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
+        if (!await _scope.CanManageExamAsync(uid, role, id, ct))
+            return Forbid();
+
+        var exam = await _db.Exams.AsNoTracking().FirstOrDefaultAsync(e => e.Id == id, ct);
+        if (exam is null) return NotFound("Đề thi không tồn tại.");
+
+        var effectiveSubjectId = allSubjects ? null : (subjectId ?? exam.SubjectId);
+        var unfilteredTotalCount = await _db.Questions.AsNoTracking().CountAsync(q => q.IsInBank, ct);
+
+        var baseQuery = _db.Questions.AsNoTracking().Where(q => q.IsInBank);
+        if (effectiveSubjectId.HasValue)
+            baseQuery = baseQuery.Where(q => q.SubjectId == effectiveSubjectId.Value);
+
+        var matched = await baseQuery
+            .Select(q => new { q.Id, q.Difficulty, q.Tags })
+            .ToListAsync(ct);
+
+        if (!string.IsNullOrWhiteSpace(tags))
+        {
+            var wantedTags = tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(TestCaseSuggestionService.FoldVietnamese).ToList();
+            matched = matched
+                .Where(c => !string.IsNullOrWhiteSpace(c.Tags) &&
+                    wantedTags.Any(wt => TestCaseSuggestionService.FoldVietnamese(c.Tags!).Contains(wt)))
+                .ToList();
+        }
+
+        var recentlyUsedIds = new HashSet<int>();
+        if (exam.ClassroomId.HasValue)
+        {
+            recentlyUsedIds = (await _db.ExamVariantQuestions.AsNoTracking()
+                .Where(vq => vq.ExamVariant.Exam.ClassroomId == exam.ClassroomId.Value && vq.ExamVariant.ExamId != id)
+                .Select(vq => vq.QuestionId)
+                .Distinct()
+                .ToListAsync(ct))
+                .ToHashSet();
+        }
+
+        var excludedByClassCount = excludeRecent ? matched.Count(c => recentlyUsedIds.Contains(c.Id)) : 0;
+        var available = excludeRecent
+            ? matched.Where(c => !recentlyUsedIds.Contains(c.Id)).ToList()
+            : matched;
+
+        return Ok(new
+        {
+            UsedSubjectId = effectiveSubjectId,
+            AllSubjects = allSubjects,
+            UnfilteredTotalCount = unfilteredTotalCount,
+            TotalCount = matched.Count,
+            TotalEasy = matched.Count(c => c.Difficulty == QuestionDifficulty.Easy),
+            TotalMedium = matched.Count(c => c.Difficulty == QuestionDifficulty.Medium),
+            TotalHard = matched.Count(c => c.Difficulty == QuestionDifficulty.Hard),
+            ExcludedByClassCount = excludedByClassCount,
+            AvailableCount = available.Count,
+            AvailableEasy = available.Count(c => c.Difficulty == QuestionDifficulty.Easy),
+            AvailableMedium = available.Count(c => c.Difficulty == QuestionDifficulty.Medium),
+            AvailableHard = available.Count(c => c.Difficulty == QuestionDifficulty.Hard)
+        });
+    }
+
     // Sinh nhiều Mã đề (101, 102, ...) từ Ngân hàng câu hỏi theo ma trận độ khó (+ lọc tag, loại trừ câu đã dùng, preview)
     [HttpPost("{id:int}/generate-variants")]
     [Authorize(Roles = "Teacher,Admin")]
@@ -160,28 +234,23 @@ public class ExamsController : ControllerBase
         if (!await _scope.CanManageExamAsync(uid, role, id, ct))
             return Forbid();
 
+        if (req.VariantCount is < 1 or > 20)
+            return BadRequest("Số mã đề phải từ 1 đến 20.");
+        if (req.EasyCount < 0 || req.MediumCount < 0 || req.HardCount < 0)
+            return BadRequest("Số lượng câu theo độ khó không được âm.");
+        if (req.EasyCount + req.MediumCount + req.HardCount == 0)
+            return BadRequest("Vui lòng chọn ít nhất 1 câu hỏi cho mỗi mã đề.");
+
         var exam = await _db.Exams.FirstOrDefaultAsync(e => e.Id == id, ct);
         if (exam is null) return NotFound("Đề thi không tồn tại.");
 
+        var effectiveSubjectId = req.AllSubjects ? null : (req.SubjectId ?? exam.SubjectId);
+        var unfilteredTotal = await _db.Questions.AsNoTracking().CountAsync(q => q.IsInBank, ct);
+
         var bankQuery = _db.Questions.AsNoTracking().Where(q => q.IsInBank);
-        if (req.SubjectId.HasValue) bankQuery = bankQuery.Where(q => q.SubjectId == req.SubjectId);
+        if (effectiveSubjectId.HasValue) bankQuery = bankQuery.Where(q => q.SubjectId == effectiveSubjectId.Value);
 
-        // Loại trừ các câu đã dùng ở đề thi trước của cùng lớp học nếu được yêu cầu
-        var recentlyUsedIds = new HashSet<int>();
-        if (exam.ClassroomId.HasValue)
-        {
-            recentlyUsedIds = (await _db.ExamVariantQuestions.AsNoTracking()
-                .Where(vq => vq.ExamVariant.Exam.ClassroomId == exam.ClassroomId.Value && vq.ExamVariant.ExamId != id)
-                .Select(vq => vq.QuestionId)
-                .Distinct()
-                .ToListAsync(ct))
-                .ToHashSet();
-
-            if (req.ExcludeRecentForClassroom && recentlyUsedIds.Count > 0)
-                bankQuery = bankQuery.Where(q => !recentlyUsedIds.Contains(q.Id));
-        }
-
-        var candidates = await bankQuery
+        var allMatchingBeforeExclusion = await bankQuery
             .Select(q => new
             {
                 q.Id,
@@ -197,18 +266,50 @@ public class ExamsController : ControllerBase
         if (!string.IsNullOrWhiteSpace(req.Tags))
         {
             var wantedTags = req.Tags.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(t => t.ToLowerInvariant()).ToList();
-            candidates = candidates
-                .Where(c => !string.IsNullOrWhiteSpace(c.Tags) && wantedTags.Any(wt => c.Tags!.ToLowerInvariant().Contains(wt)))
+                .Select(TestCaseSuggestionService.FoldVietnamese).ToList();
+            allMatchingBeforeExclusion = allMatchingBeforeExclusion
+                .Where(c => !string.IsNullOrWhiteSpace(c.Tags) &&
+                    wantedTags.Any(wt => TestCaseSuggestionService.FoldVietnamese(c.Tags!).Contains(wt)))
                 .ToList();
         }
+
+        // Loại trừ các câu đã dùng ở đề thi trước của cùng lớp học nếu được yêu cầu
+        var recentlyUsedIds = new HashSet<int>();
+        if (exam.ClassroomId.HasValue)
+        {
+            recentlyUsedIds = (await _db.ExamVariantQuestions.AsNoTracking()
+                .Where(vq => vq.ExamVariant.Exam.ClassroomId == exam.ClassroomId.Value && vq.ExamVariant.ExamId != id)
+                .Select(vq => vq.QuestionId)
+                .Distinct()
+                .ToListAsync(ct))
+                .ToHashSet();
+        }
+
+        var excludedByClassCount = req.ExcludeRecentForClassroom
+            ? allMatchingBeforeExclusion.Count(q => recentlyUsedIds.Contains(q.Id))
+            : 0;
+        var candidates = req.ExcludeRecentForClassroom && recentlyUsedIds.Count > 0
+            ? allMatchingBeforeExclusion.Where(q => !recentlyUsedIds.Contains(q.Id)).ToList()
+            : allMatchingBeforeExclusion;
 
         var easyPool = candidates.Where(q => q.Difficulty == QuestionDifficulty.Easy).ToList();
         var medPool = candidates.Where(q => q.Difficulty == QuestionDifficulty.Medium).ToList();
         var hardPool = candidates.Where(q => q.Difficulty == QuestionDifficulty.Hard).ToList();
 
         if (easyPool.Count < req.EasyCount || medPool.Count < req.MediumCount || hardPool.Count < req.HardCount)
-            return BadRequest($"Ngân hàng không đủ câu theo ma trận (cần {req.EasyCount}E/{req.MediumCount}M/{req.HardCount}H, hiện có {easyPool.Count}E/{medPool.Count}M/{hardPool.Count}H).");
+        {
+            var reasons = new List<string>();
+            if (effectiveSubjectId.HasValue)
+                reasons.Add($"đang lọc theo môn học #{effectiveSubjectId.Value} (toàn Ngân hàng có {unfilteredTotal} câu — thử chọn \"Tất cả môn học\")");
+            if (!string.IsNullOrWhiteSpace(req.Tags))
+                reasons.Add($"đang lọc tag \"{req.Tags}\"");
+            if (excludedByClassCount > 0)
+                reasons.Add($"đã loại trừ {excludedByClassCount} câu từng dùng ở đề khác của lớp này (thử bỏ chọn \"Loại trừ câu đã dùng\")");
+            if (unfilteredTotal == 0)
+                reasons.Add("Ngân hàng câu hỏi hiện đang trống");
+            var detail = reasons.Count > 0 ? " Nguyên nhân: " + string.Join("; ", reasons) + "." : "";
+            return BadRequest($"Ngân hàng không đủ câu theo ma trận (cần {req.EasyCount}E/{req.MediumCount}M/{req.HardCount}H, hiện có {easyPool.Count}E/{medPool.Count}M/{hardPool.Count}H).{detail}");
+        }
 
         var warnings = new List<string>();
         var previewVariants = new List<object>();
@@ -292,7 +393,7 @@ public class ExamsController : ControllerBase
                 .ToHashSet();
         }
 
-        var subjectFilter = req.SubjectId ?? exam.SubjectId;
+        var subjectFilter = req.AllSubjects ? null : (req.SubjectId ?? exam.SubjectId);
         var query = _db.Questions.AsNoTracking().Where(q => q.IsInBank);
         if (subjectFilter.HasValue) query = query.Where(q => q.SubjectId == subjectFilter.Value);
 
@@ -335,7 +436,8 @@ public class ExamsController : ControllerBase
         foreach (var p in picked.Where(x => x.HiddenTestCount == 0))
             warnings.Add($"'{p.Title}' chưa có test case ẩn (Hidden).");
 
-        return Ok(new { Questions = picked, Warnings = warnings });
+        var excludedByClassCount = req.ExcludeRecentForClassroom ? pool.Count(p => usedInClass.Contains(p.Id)) : 0;
+        return Ok(new { Questions = picked, Warnings = warnings, TotalInPool = pool.Count, ExcludedByClassCount = excludedByClassCount });
     }
 
     // Gắn danh sách câu hỏi đã chọn từ Ngân hàng vào đề thi dưới dạng Mã đề 101 (không ghi đè ExamId của câu gốc)
@@ -739,10 +841,10 @@ public record CreateQuestionRequest(
 public record GenerateVariantsRequest(
     int VariantCount = 2, int EasyCount = 1, int MediumCount = 1, int HardCount = 0,
     int? SubjectId = null, string? Tags = null,
-    bool ExcludeRecentForClassroom = false, bool PreviewOnly = false);
+    bool ExcludeRecentForClassroom = false, bool PreviewOnly = false, bool AllSubjects = false);
 public record SuggestExamQuestionsRequest(
     int? SubjectId = null, int EasyCount = 1, int MediumCount = 1, int HardCount = 0,
-    bool ExcludeRecentForClassroom = true, List<int>? ExcludeQuestionIds = null);
+    bool ExcludeRecentForClassroom = true, List<int>? ExcludeQuestionIds = null, bool AllSubjects = false);
 public record AttachBankQuestionsRequest(List<int> QuestionIds, string? VariantCode = "101");
 
 

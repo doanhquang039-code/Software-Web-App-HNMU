@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import api from '../utils/api';
 import { saveToken } from '../utils/auth';
 import { useI18n } from '../utils/i18n';
@@ -8,6 +8,8 @@ const API = '';
 
 export default function LoginPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const sessionExpired = searchParams.get('expired') === '1';
   const { lang, setLang, t } = useI18n();
   const [form, setForm] = useState({ username: '', password: '' });
   const [error, setError] = useState('');
@@ -93,6 +95,11 @@ export default function LoginPage() {
 
           <div className="login-divider">{t('loginDivider')}</div>
 
+          {sessionExpired && !error && (
+            <div className="alert alert-info">
+              Phiên đăng nhập đã hết hạn (quá 2 giờ). Vui lòng đăng nhập lại để tiếp tục.
+            </div>
+          )}
           {error && <div className="alert alert-error">{error}</div>}
           <form onSubmit={handleLogin}>
             <div className="form-group">

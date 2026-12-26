@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import api from '../utils/api';
+import api, { extractApiError } from '../utils/api';
 import { getUser } from '../utils/auth';
 import { downloadCsv } from '../utils/csv';
 
@@ -212,6 +212,24 @@ export default function QuestionBankPage() {
     load();
   };
 
+  const updateSuggestedCase = <K extends keyof TestCaseForm>(idx: number, field: K, value: TestCaseForm[K]) => {
+    setSuggestResult(prev => prev
+      ? { ...prev, testCases: prev.testCases.map((tc, i) => i === idx ? { ...tc, [field]: value } : tc) }
+      : prev);
+  };
+
+  const removeSuggestedCase = (idx: number) => {
+    setSuggestResult(prev => prev
+      ? { ...prev, testCases: prev.testCases.filter((_, i) => i !== idx) }
+      : prev);
+  };
+
+  const addSuggestedCase = () => {
+    setSuggestResult(prev => prev
+      ? { ...prev, testCases: [...prev.testCases, { ...emptyTc(true), category: 'edge', reason: 'Test case do giảng viên tự thêm.' }] }
+      : prev);
+  };
+
   const handleSuggestTestCases = async () => {
     setErrorMsg('');
     setSuggestLoading(true);
@@ -222,13 +240,14 @@ export default function QuestionBankPage() {
         tags: form.tags,
         difficulty: form.difficulty,
         allowedLanguages: form.allowedLanguages,
-        useAi: useAiSuggest
+        useAi: useAiSuggest,
+        targetCount: 10
       });
       setSuggestResult(data);
       if (data.detectedPattern === 'SQL') setRefLang('sql');
       setShowRefPanel(true);
     } catch (err: any) {
-      setErrorMsg(err?.response?.data || 'Không thể gợi ý test case.');
+      setErrorMsg(extractApiError(err, 'Không thể gợi ý test case.'));
     } finally {
       setSuggestLoading(false);
     }
@@ -279,7 +298,7 @@ export default function QuestionBankPage() {
       }));
       setMsg(`⚡ Đã chạy lời giải mẫu: thành công ${data.successCount}/${data.total} test (max ${data.maxElapsedMs}ms, gợi ý TimeLimit ${data.recommendedTimeLimitMs}ms).`);
     } catch (err: any) {
-      setErrorMsg(err?.response?.data || 'Lỗi khi chạy lời giải mẫu.');
+      setErrorMsg(extractApiError(err, 'Lỗi khi chạy lời giải mẫu.'));
     } finally {
       setRefLoading(false);
     }
@@ -310,7 +329,7 @@ export default function QuestionBankPage() {
         setMsg('ℹ️ Đã kiểm tra chất lượng cấu trúc bộ test (chưa chạy lời giải mẫu).');
       }
     } catch (err: any) {
-      setErrorMsg(err?.response?.data || 'Lỗi khi kiểm tra bộ test.');
+      setErrorMsg(extractApiError(err, 'Lỗi khi kiểm tra bộ test.'));
     } finally {
       setRefLoading(false);
     }
@@ -497,44 +516,90 @@ export default function QuestionBankPage() {
                 value={form.content} onChange={e => setForm({ ...form, content: e.target.value })} required />
             </div>
 
-            {/* Khung kết quả gợi ý test case */}
+            {/* Khung kết quả gợi ý test case (cho phép chỉnh sửa trực tiếp trước khi áp dụng) */}
             {suggestResult && (
               <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: 10, padding: '0.85rem', marginBottom: '0.9rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.5rem' }}>
                   <div style={{ fontSize: '0.85rem' }}>
-                    <strong>✨ Đề xuất ({suggestResult.detectedPattern})</strong> — nguồn: <code>{suggestResult.source}</code>
-                    {' · '}Tags gợi ý: <strong>{suggestResult.suggestedTags}</strong>
-                    {' · '}Độ khó gợi ý: <strong>{suggestResult.suggestedDifficulty}</strong>
+                    <strong>✨ Đề xuất ({suggestResult.detectedPattern})</strong> —{' '}
+                    <span className="badge badge-green">
+                      {suggestResult.testCases.length} test case ({suggestResult.testCases.filter(t => !t.isHidden).length} mẫu / {suggestResult.testCases.filter(t => t.isHidden).length} ẩn)
+                    </span>
+                    {' · '}nguồn: <code>{suggestResult.source}</code>
+                    {' · '}Tags: <strong>{suggestResult.suggestedTags}</strong>
+                    {' · '}Độ khó: <strong>{suggestResult.suggestedDifficulty}</strong>
                   </div>
                   <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
                     <button type="button" className="btn btn-secondary btn-sm"
                       onClick={() => setForm(prev => ({ ...prev, tags: suggestResult.suggestedTags, difficulty: suggestResult.suggestedDifficulty }))}>
                       Áp dụng Tag & Độ khó
                     </button>
-                    <button type="button" className="btn btn-primary btn-sm" onClick={() => applySuggestedCases('replace')}>
+                    <button type="button" className="btn btn-primary btn-sm" disabled={suggestResult.testCases.length === 0}
+                      onClick={() => applySuggestedCases('replace')}>
                       Thay thế bộ test
                     </button>
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => applySuggestedCases('append')}>
+                    <button type="button" className="btn btn-secondary btn-sm" disabled={suggestResult.testCases.length === 0}
+                      onClick={() => applySuggestedCases('append')}>
                       + Nối thêm
+                    </button>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={addSuggestedCase}>
+                      + Thêm dòng
+                    </button>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSuggestResult(null)}>
+                      Đóng
                     </button>
                   </div>
                 </div>
                 {suggestResult.warnings.map((w, idx) => (
                   <div key={idx} style={{ fontSize: '0.78rem', color: '#1e40af', marginBottom: '0.35rem' }}>ℹ️ {w}</div>
                 ))}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.5rem', marginTop: '0.5rem' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.5rem', maxHeight: 460, overflowY: 'auto', paddingRight: '0.2rem' }}>
                   {suggestResult.testCases.map((st, idx) => (
-                    <div key={idx} style={{ background: '#fff', border: '1px solid #dbeafe', borderRadius: 8, padding: '0.5rem', fontSize: '0.78rem' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.25rem' }}>
-                        <span className={`badge ${st.isHidden ? 'badge-yellow' : 'badge-green'}`}>
-                          {categoryLabel(st.category)} ({st.isHidden ? 'Ẩn' : 'Mẫu'})
-                        </span>
-                        <span style={{ color: '#64748b' }}>w={st.weight}</span>
+                    <div key={idx} style={{ background: '#fff', border: '1px solid #dbeafe', borderRadius: 8, padding: '0.55rem', fontSize: '0.78rem' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem', flexWrap: 'wrap', gap: '0.4rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                          <strong>#{idx + 1}</strong>
+                          <span className={`badge ${st.isHidden ? 'badge-yellow' : 'badge-green'}`}>
+                            {categoryLabel(st.category)} ({st.isHidden ? 'Ẩn' : 'Mẫu'})
+                          </span>
+                          <span style={{ color: '#475569' }}>{st.reason}</span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '0.2rem', fontSize: '0.75rem' }}>
+                            <span>w=</span>
+                            <input type="number" step="0.5" min="0.5" className="form-input"
+                              style={{ width: 58, padding: '0.15rem 0.3rem', fontSize: '0.75rem' }}
+                              value={st.weight}
+                              onChange={e => updateSuggestedCase(idx, 'weight', Number(e.target.value))} />
+                          </label>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '0.2rem', fontSize: '0.75rem' }}>
+                            <span>ms=</span>
+                            <input type="number" step="100" min="100" className="form-input"
+                              style={{ width: 68, padding: '0.15rem 0.3rem', fontSize: '0.75rem' }}
+                              value={st.timeLimitMs}
+                              onChange={e => updateSuggestedCase(idx, 'timeLimitMs', Number(e.target.value))} />
+                          </label>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.75rem' }}>
+                            <input type="checkbox" checked={st.isHidden}
+                              onChange={e => updateSuggestedCase(idx, 'isHidden', e.target.checked)} />
+                            Ẩn
+                          </label>
+                          <button type="button" className="btn btn-danger btn-sm" style={{ padding: '0.15rem 0.45rem' }}
+                            title="Xóa test gợi ý này" onClick={() => removeSuggestedCase(idx)}>✕</button>
+                        </div>
                       </div>
-                      <pre style={{ margin: '0.2rem 0', background: '#f8fafc', padding: '0.3rem', borderRadius: 4, overflowX: 'auto', fontSize: '0.72rem' }}>
-                        {st.input}
-                      </pre>
-                      <div style={{ color: '#475569' }}>{st.reason}</div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem' }}>
+                        <textarea className="form-input" rows={2}
+                          style={{ fontFamily: 'monospace', fontSize: '0.74rem', padding: '0.35rem' }}
+                          placeholder={`Input #${idx + 1}`}
+                          value={st.input}
+                          onChange={e => updateSuggestedCase(idx, 'input', e.target.value)} />
+                        <textarea className="form-input" rows={2}
+                          style={{ fontFamily: 'monospace', fontSize: '0.74rem', padding: '0.35rem' }}
+                          placeholder="Expected Output (tự nhập hoặc để trống rồi bấm 'Tự sinh Output')"
+                          value={st.expectedOutput}
+                          onChange={e => updateSuggestedCase(idx, 'expectedOutput', e.target.value)} />
+                      </div>
                     </div>
                   ))}
                 </div>
