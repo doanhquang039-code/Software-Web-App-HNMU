@@ -37,7 +37,11 @@ public class SubmissionsController : ControllerBase
 
     [HttpPost]
     [EnableRateLimiting("SubmitPolicy")]
-    public async Task<IActionResult> Submit([FromBody] CreateSubmissionRequest req, CancellationToken ct)
+    public Task<IActionResult> Submit([FromBody] CreateSubmissionRequest req, CancellationToken ct)
+        => SubmitCoreAsync(req, sourceFilePath: null, ct);
+
+    private async Task<IActionResult> SubmitCoreAsync(
+        CreateSubmissionRequest req, string? sourceFilePath, CancellationToken ct)
     {
         var question = await _db.Questions.AsNoTracking()
             .Include(q => q.Exam)
@@ -154,6 +158,7 @@ public class SubmissionsController : ControllerBase
             StudentId = studentId,
             Language = req.Language,
             SourceCode = req.SourceCode,
+            SourceFilePath = sourceFilePath,
             EssayAnswer = req.EssayAnswer,
             Status = SubmissionStatus.Pending,
             TestVersionUsed = question.TestVersion,
@@ -270,29 +275,38 @@ public class SubmissionsController : ControllerBase
 
         Directory.CreateDirectory(_submissionDir);
         var savedPath = Path.Combine(_submissionDir, $"{Guid.NewGuid():N}{ext}");
-        await using (var fs = new FileStream(savedPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+        try
         {
-            await req.File.CopyToAsync(fs, ct);
-        }
-
-        var res = await Submit(
-            new CreateSubmissionRequest(req.QuestionId, 0, lang, $"[File stored on disk: {req.File.FileName}]", null, req.AssignmentId),
-            ct);
-
-        if (res is AcceptedResult accepted && accepted.Value is not null)
-        {
-            var subIdProp = accepted.Value.GetType().GetProperty("Id");
-            if (subIdProp?.GetValue(accepted.Value) is int subId)
+            await using (var fs = new FileStream(savedPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
             {
-                var sub = await _db.Submissions.FindAsync(new object[] { subId }, ct);
-                if (sub is not null)
-                {
-                    sub.SourceFilePath = savedPath;
-                    await _db.SaveChangesAsync(ct);
-                }
+                await req.File.CopyToAsync(fs, ct);
             }
+
+            // Truyền trực tiếp savedPath trước khi enqueue tránh race condition với SubmissionWorker
+            var res = await SubmitCoreAsync(
+                new CreateSubmissionRequest(req.QuestionId, 0, lang, $"[File stored on disk: {req.File.FileName}]", null, req.AssignmentId),
+                savedPath,
+                ct);
+
+            if (res is not AcceptedResult)
+                TryDeleteFile(savedPath);
+            return res;
         }
-        return res;
+        catch
+        {
+            TryDeleteFile(savedPath);
+            throw;
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (System.IO.File.Exists(path))
+                System.IO.File.Delete(path);
+        }
+        catch { /* ignore cleanup failure */ }
     }
 
     // Xem chi tiết từng test case (luôn ẩn Input/Output của Hidden test case với sinh viên)
@@ -331,6 +345,11 @@ public class SubmissionsController : ControllerBase
         if (sub is null) return NotFound();
         if (role == "Student" && int.TryParse(uidStr, out var uid) && sub.StudentId != uid)
             return Forbid();
+        if (role is "Teacher" or "TeachingAssistant" && int.TryParse(uidStr, out var staffId))
+        {
+            var canManage = await CanStaffViewSubmissionAsync(id, staffId, role, ct);
+            if (!canManage) return Forbid();
+        }
 
         // Nếu chưa công bố điểm, ẩn điểm & kết quả hidden test với Sinh viên
         if (role == "Student" && !sub.IsPublished)
@@ -356,7 +375,8 @@ public class SubmissionsController : ControllerBase
     public async Task<IActionResult> GetMySubmissions(CancellationToken ct)
     {
         var uid = int.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
-        var list = await _db.Submissions.AsNoTracking()
+        var role = User.FindFirstValue(ClaimTypes.Role);
+        var raw = await _db.Submissions.AsNoTracking()
             .Where(s => s.StudentId == uid)
             .OrderByDescending(s => s.SubmittedAt)
             .Take(50)
@@ -368,11 +388,26 @@ public class SubmissionsController : ControllerBase
                 s.Language,
                 s.SourceCode,
                 Status = s.Status.ToString(),
+                IsPublished = s.Question.Exam == null || s.Question.Exam.IsPractice || s.Question.Exam.IsScorePublished,
                 s.Score,
                 s.ExecutionTimeMs,
                 s.SubmittedAt
             })
             .ToListAsync(ct);
+
+        var list = raw.Select(s => new
+        {
+            s.Id,
+            s.QuestionId,
+            s.QuestionTitle,
+            s.Language,
+            s.SourceCode,
+            Status = (role == "Student" && !s.IsPublished) ? "Submitted" : s.Status,
+            s.IsPublished,
+            Score = (role == "Student" && !s.IsPublished) ? (decimal?)null : s.Score,
+            s.ExecutionTimeMs,
+            s.SubmittedAt
+        });
 
         return Ok(list);
     }
@@ -406,11 +441,32 @@ public class SubmissionsController : ControllerBase
         if (s is null) return NotFound();
         if (role == "Student" && int.TryParse(uidStr, out var uid) && s.StudentId != uid)
             return Forbid();
+        if (role is "Teacher" or "TeachingAssistant" && int.TryParse(uidStr, out var staffId))
+        {
+            var canManage = await CanStaffViewSubmissionAsync(id, staffId, role, ct);
+            if (!canManage) return Forbid();
+        }
 
         if (role == "Student" && !s.IsPublished)
             return Ok(new { s.Id, s.QuestionId, s.StudentId, s.Language, s.Status, IsPublished = false, Score = (decimal?)null, s.SubmittedAt });
 
         return Ok(s);
+    }
+
+    private async Task<bool> CanStaffViewSubmissionAsync(int submissionId, int staffId, string role, CancellationToken ct)
+    {
+        var meta = await _db.Submissions.AsNoTracking()
+            .Where(s => s.Id == submissionId)
+            .Select(s => new { s.Question.ExamId, s.AssignmentId })
+            .FirstOrDefaultAsync(ct);
+        if (meta is null) return false;
+
+        var scope = new DataScopeService(_db);
+        if (meta.ExamId.HasValue)
+            return await scope.CanManageExamAsync(staffId, role, meta.ExamId.Value, ct);
+        if (meta.AssignmentId.HasValue)
+            return await scope.CanManageAssignmentAsync(staffId, role, meta.AssignmentId.Value, ct);
+        return true;
     }
 }
 

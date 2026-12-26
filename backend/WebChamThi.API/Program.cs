@@ -25,14 +25,24 @@ builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLi
 
 // Add services to the container.
 builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
+    options.UseSqlServer(
+        builder.Configuration.GetConnectionString("DefaultConnection"),
+        sql =>
+        {
+            sql.EnableRetryOnFailure(maxRetryCount: 5, maxRetryDelay: TimeSpan.FromSeconds(10), errorNumbersToAdd: null);
+            sql.CommandTimeout(30);
+        }));
 
 builder.Services.AddControllers();
 builder.Services.AddHttpClient();
+builder.Services.AddHttpClient("SandboxRunner", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(60);
+});
 builder.Services.AddSignalR();
 builder.Services.AddHealthChecks();
 
-// Rate Limiting chống spam / quá tải lúc cao điểm nộp bài
+// Rate Limiting chống spam / quá tải lúc cao điểm (hỗ trợ 40-50+ SV chung IP phòng máy)
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -43,18 +53,33 @@ builder.Services.AddRateLimiter(options =>
             "Hệ thống đang giới hạn tần suất yêu cầu. Vui lòng thử lại sau ít giây.", token);
     };
 
-    // Global limit theo IP: tối đa 120 request/phút
+    // Global limit: đã đăng nhập -> 120 req/phút/UserId; khách ẩn danh -> 600 req/phút/IP (tránh khóa cả phòng thi chung Wi-Fi)
     options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(ctx =>
-        RateLimitPartition.GetFixedWindowLimiter(
-            ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+    {
+        var uid = ctx.User?.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (!string.IsNullOrEmpty(uid))
+        {
+            return RateLimitPartition.GetFixedWindowLimiter(
+                $"user:{uid}",
+                _ => new FixedWindowRateLimiterOptions
+                {
+                    PermitLimit = 120,
+                    Window = TimeSpan.FromMinutes(1),
+                    QueueLimit = 0
+                });
+        }
+
+        return RateLimitPartition.GetFixedWindowLimiter(
+            $"ip:{ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown"}",
             _ => new FixedWindowRateLimiterOptions
             {
-                PermitLimit = 120,
+                PermitLimit = 600,
                 Window = TimeSpan.FromMinutes(1),
                 QueueLimit = 0
-            }));
+            });
+    });
 
-    // Policy riêng cho nộp bài: tối đa 6 lần/phút theo UserId hoặc IP
+    // Policy riêng cho nộp bài: tối đa 6 lần/phút theo UserId (chạy sau UseAuthentication nên không bị gộp chung IP)
     options.AddPolicy("SubmitPolicy", ctx =>
         RateLimitPartition.GetFixedWindowLimiter(
             ctx.User?.FindFirstValue(ClaimTypes.NameIdentifier) ?? ctx.Connection.RemoteIpAddress?.ToString() ?? "anon",
@@ -65,13 +90,13 @@ builder.Services.AddRateLimiter(options =>
                 QueueLimit = 0
             }));
 
-    // Policy riêng cho đăng nhập/đăng ký: chống brute-force
+    // Policy đăng nhập/đăng ký: 120 req/phút/IP để 50 SV cùng phòng thi đăng nhập đồng thời không bị 429
     options.AddPolicy("AuthPolicy", ctx =>
         RateLimitPartition.GetFixedWindowLimiter(
             ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
             _ => new FixedWindowRateLimiterOptions
             {
-                PermitLimit = 15,
+                PermitLimit = 120,
                 Window = TimeSpan.FromMinutes(1),
                 QueueLimit = 0
             }));

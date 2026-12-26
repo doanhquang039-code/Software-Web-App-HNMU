@@ -190,5 +190,91 @@ public class DataScopeTests
         Assert.IsType<OkObjectResult>(await ctrl.ChangeRole(10, new AdminController.ChangeRoleRequest("Teacher"), CancellationToken.None));
         Assert.Equal(UserRole.Teacher, (await db.Users.FindAsync(10))!.Role);
     }
+
+    [Fact]
+    public async Task Exams_GetAll_ScopesByRoleAndHidesOtherStudentsMockExams()
+    {
+        await using var db = CreateDb();
+        db.Classrooms.AddRange(
+            new Classroom { Id = 1, Code = "C1", JoinCode = "AAA111", Name = "L1", TeacherId = 1 },
+            new Classroom { Id = 2, Code = "C2", JoinCode = "BBB222", Name = "L2", TeacherId = 2 });
+        db.ClassroomStudents.Add(new ClassroomStudent { ClassroomId = 1, StudentId = 10, Status = EnrollmentStatus.Approved });
+        db.ClassroomAssistants.Add(new ClassroomAssistant { ClassroomId = 1, UserId = 50 });
+        db.Exams.AddRange(
+            new Exam { Id = 1, Title = "T1 Exam", ClassroomId = 1, CreatedById = 1 },
+            new Exam { Id = 2, Title = "T2 Exam", ClassroomId = 2, CreatedById = 2 },
+            new Exam { Id = 3, Title = "SV10 Mock", ClassroomId = null, IsPractice = true, CreatedById = 10 },
+            new Exam { Id = 4, Title = "SV11 Mock", ClassroomId = null, IsPractice = true, CreatedById = 11 });
+        await db.SaveChangesAsync();
+
+        var idsFor = async (int uid, string role) =>
+        {
+            var res = Assert.IsType<OkObjectResult>(await new ExamsController(db) { ControllerContext = FakeUser(uid, role) }.GetAll(null, null, CancellationToken.None));
+            var arr = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(res.Value)).RootElement;
+            return arr.EnumerateArray().Select(e => e.GetProperty("Id").GetInt32()).OrderBy(x => x).ToList();
+        };
+
+        Assert.Equal(new[] { 1, 3 }, await idsFor(10, "Student"));
+        Assert.Equal(new[] { 1 }, await idsFor(1, "Teacher"));
+        Assert.Equal(new[] { 1 }, await idsFor(50, "TeachingAssistant"));
+        Assert.Equal(new[] { 1, 2, 3, 4 }, await idsFor(99, "Admin"));
+    }
+
+    [Fact]
+    public async Task Admin_Overview_SubjectCrud_AndSelfDemotionGuard()
+    {
+        await using var db = CreateDb();
+        db.Users.AddRange(
+            new User { Id = 1, Username = "admin", Role = UserRole.Admin },
+            new User { Id = 2, Username = "teacher", Role = UserRole.Teacher });
+        db.Subjects.Add(new Subject { Id = 1, Code = "IT1", Name = "Old Name" });
+        db.Questions.Add(new Question { Id = 1, Title = "Q", SubjectId = 1, IsInBank = true });
+        await db.SaveChangesAsync();
+
+        var ctrl = new AdminController(db) { ControllerContext = FakeUser(1, "Admin") };
+
+        // Self-demotion blocked
+        Assert.IsType<BadRequestObjectResult>(await ctrl.ChangeRole(1, new AdminController.ChangeRoleRequest("Student"), CancellationToken.None));
+
+        // Update existing subject succeeds
+        Assert.IsType<OkObjectResult>(await ctrl.UpdateSubject(1, new AdminController.SubjectRequest("IT1", "New Name"), CancellationToken.None));
+        Assert.Equal("New Name", (await db.Subjects.FindAsync(1))!.Name);
+
+        // Delete referenced subject returns 409; unused returns 200
+        Assert.IsType<ConflictObjectResult>(await ctrl.DeleteSubject(1, CancellationToken.None));
+        var created = Assert.IsType<OkObjectResult>(await ctrl.CreateSubject(new AdminController.SubjectRequest("TMP", "Temp"), CancellationToken.None));
+        var tmpId = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(created.Value)).RootElement.GetProperty("Id").GetInt32();
+        Assert.IsType<OkObjectResult>(await ctrl.DeleteSubject(tmpId, CancellationToken.None));
+
+        var overview = Assert.IsType<OkObjectResult>(await ctrl.GetOverview(CancellationToken.None));
+        var ovDoc = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(overview.Value)).RootElement;
+        Assert.Equal(2, ovDoc.GetProperty("TotalUsers").GetInt32());
+        Assert.Equal(1, ovDoc.GetProperty("Subjects").GetInt32());
+        Assert.Equal(1, ovDoc.GetProperty("BankQuestions").GetInt32());
+    }
+
+    [Fact]
+    public async Task ClassroomAssistants_AndAssignmentPublish_WorkWithAuditLogs()
+    {
+        await using var db = CreateDb();
+        db.Users.AddRange(
+            new User { Id = 1, Username = "t1", Role = UserRole.Teacher },
+            new User { Id = 2, Username = "ta1", Role = UserRole.Student });
+        db.Classrooms.Add(new Classroom { Id = 1, Code = "C1", JoinCode = "ABC123", Name = "L1", TeacherId = 1 });
+        db.Assignments.Add(new Assignment { Id = 1, Title = "Lab", ClassroomId = 1, CreatedById = 1, OpensAt = DateTime.UtcNow, DueAt = DateTime.UtcNow.AddDays(1), IsPublished = false });
+        await db.SaveChangesAsync();
+
+        var clsCtrl = new ClassroomsController(db) { ControllerContext = FakeUser(1, "Teacher") };
+        Assert.IsType<OkObjectResult>(await clsCtrl.InviteAssistant(1, new ClassroomsController.InviteAssistantRequest("ta1"), CancellationToken.None));
+        var taList = Assert.IsType<OkObjectResult>(await clsCtrl.GetAssistants(1, CancellationToken.None));
+        Assert.Equal(1, System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(taList.Value)).RootElement.GetArrayLength());
+        Assert.IsType<OkObjectResult>(await clsCtrl.RemoveAssistant(1, 2, CancellationToken.None));
+
+        var assignCtrl = new AssignmentsController(db) { ControllerContext = FakeUser(1, "Teacher") };
+        Assert.IsType<OkObjectResult>(await assignCtrl.SetPublished(1, true, CancellationToken.None));
+        Assert.True((await db.Assignments.FindAsync(1))!.IsPublished);
+
+        Assert.Equal(3, await db.AuditLogs.CountAsync());
+    }
 }
 

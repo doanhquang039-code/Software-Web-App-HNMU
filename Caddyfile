@@ -1,0 +1,5 @@
+{$DOMAIN:localhost} {
+    reverse_proxy api:5050
+    encode gzip zstd
+}
+

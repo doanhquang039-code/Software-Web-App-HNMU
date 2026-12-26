@@ -23,11 +23,15 @@ public class DockerCodeRunner
     private readonly IHttpClientFactory? _httpFactory;
     private readonly string? _remoteBaseUrl;
     private readonly string _remoteApiKey;
+    private readonly SemaphoreSlim _dockerSlots;
+    private readonly int _slotWaitMs;
 
     public DockerCodeRunner(TestCaseStorageService storage)
     {
         _storage = storage;
         _remoteApiKey = "";
+        _dockerSlots = new SemaphoreSlim(4, 4);
+        _slotWaitMs = 30_000;
     }
 
     public DockerCodeRunner(
@@ -40,6 +44,9 @@ public class DockerCodeRunner
         var isRunnerNode = config.GetValue<bool>("SandboxRunner:Enabled");
         _remoteBaseUrl = isRunnerNode ? null : config["SandboxRunner:BaseUrl"]?.TrimEnd('/');
         _remoteApiKey = config["SandboxRunner:ApiKey"] ?? "";
+        var maxConcurrency = Math.Clamp(config.GetValue("SandboxRunner:MaxConcurrency", 4), 1, 16);
+        _dockerSlots = new SemaphoreSlim(maxConcurrency, maxConcurrency);
+        _slotWaitMs = Math.Clamp(config.GetValue("SandboxRunner:QueueWaitMs", 30_000), 1000, 120_000);
     }
 
     private bool UseRemoteRunner => !string.IsNullOrWhiteSpace(_remoteBaseUrl) && _httpFactory is not null;
@@ -98,82 +105,96 @@ public class DockerCodeRunner
 
             await File.WriteAllTextAsync(Path.Combine(tempDir, spec.FileName), sourceCode, ct);
 
-            var compileErr = await CompileIfNeededAsync(tempDir, spec, ct);
-            if (compileErr is not null)
+            var acquired = await _dockerSlots.WaitAsync(_slotWaitMs, ct);
+            if (!acquired)
             {
                 return new CodeRunResult(
-                    compileErr.Value.Status, 0, cases.Count, 0, null,
-                    new List<TestCaseRunResult> { new(0, false, compileErr.Value.Status, 0, compileErr.Value.Message) });
+                    SubmissionStatus.RuntimeError, 0, cases.Count, 0, null,
+                    new List<TestCaseRunResult> { new(0, false, SubmissionStatus.RuntimeError, 0, "Hệ thống chấm đang bận, vui lòng thử lại sau ít giây.") });
             }
 
-            foreach (var tc in cases)
+            try
             {
-                var input = await _storage.ReadInputAsync(tc, ct);
-                var expected = await _storage.ReadExpectedOutputAsync(tc, ct);
-
-                var res = await ExecDockerAsync(
-                    tempDir, tc.MemoryLimitMb, tc.TimeLimitMs, spec.Image, spec.BuildRunCommand(tc.MemoryLimitMb), input, ct);
-                maxTime = Math.Max(maxTime, res.ElapsedMs);
-
-                if (res.TimedOut)
+                var compileErr = await CompileIfNeededAsync(tempDir, spec, ct);
+                if (compileErr is not null)
                 {
-                    if (overallStatus == SubmissionStatus.Accepted) overallStatus = SubmissionStatus.TimeLimitExceeded;
-                    details.Add(new TestCaseRunResult(tc.Id, false, SubmissionStatus.TimeLimitExceeded, res.ElapsedMs, "Vượt quá thời gian cho phép"));
+                    return new CodeRunResult(
+                        compileErr.Value.Status, 0, cases.Count, 0, null,
+                        new List<TestCaseRunResult> { new(0, false, compileErr.Value.Status, 0, compileErr.Value.Message) });
                 }
-                else if (res.ExitCode == 137)
-                {
-                    // Docker OOM Killer gửi SIGKILL (exit code 137)
-                    if (overallStatus == SubmissionStatus.Accepted) overallStatus = SubmissionStatus.MemoryLimitExceeded;
-                    details.Add(new TestCaseRunResult(tc.Id, false, SubmissionStatus.MemoryLimitExceeded, res.ElapsedMs, "Vượt quá bộ nhớ cho phép"));
-                }
-                else if (res.ExitCode != 0)
-                {
-                    if (overallStatus == SubmissionStatus.Accepted) overallStatus = SubmissionStatus.RuntimeError;
-                    details.Add(new TestCaseRunResult(tc.Id, false, SubmissionStatus.RuntimeError, res.ElapsedMs, res.Stderr));
-                }
-                else
-                {
-                    bool isAc;
-                    string? checkerMsg = null;
 
-                    if (compareMode == OutputCompareMode.CustomChecker && !string.IsNullOrWhiteSpace(checkerScript))
+                foreach (var tc in cases)
+                {
+                    var input = await _storage.ReadInputAsync(tc, ct);
+                    var expected = await _storage.ReadExpectedOutputAsync(tc, ct);
+
+                    var res = await ExecDockerAsync(
+                        tempDir, tc.MemoryLimitMb, tc.TimeLimitMs, spec.Image, spec.BuildRunCommand(tc.MemoryLimitMb), input, ct);
+                    maxTime = Math.Max(maxTime, res.ElapsedMs);
+
+                    if (res.TimedOut)
                     {
-                        await File.WriteAllTextAsync(Path.Combine(tempDir, "checker.py"), checkerScript, ct);
-                        await File.WriteAllTextAsync(Path.Combine(tempDir, "input.txt"), input, ct);
-                        await File.WriteAllTextAsync(Path.Combine(tempDir, "expected.txt"), expected, ct);
-                        await File.WriteAllTextAsync(Path.Combine(tempDir, "actual.txt"), res.Stdout, ct);
-
-                        var chk = await ExecDockerAsync(
-                            tempDir, 128, 3000, "sandbox-python",
-                            "python3 /sandbox/checker.py /sandbox/input.txt /sandbox/expected.txt /sandbox/actual.txt",
-                            stdin: null, ct);
-                        isAc = chk.ExitCode == 0;
-                        checkerMsg = string.IsNullOrWhiteSpace(chk.Stdout) ? chk.Stderr : chk.Stdout;
+                        if (overallStatus == SubmissionStatus.Accepted) overallStatus = SubmissionStatus.TimeLimitExceeded;
+                        details.Add(new TestCaseRunResult(tc.Id, false, SubmissionStatus.TimeLimitExceeded, res.ElapsedMs, "Vượt quá thời gian cho phép"));
+                    }
+                    else if (res.ExitCode == 137)
+                    {
+                        // Docker OOM Killer gửi SIGKILL (exit code 137)
+                        if (overallStatus == SubmissionStatus.Accepted) overallStatus = SubmissionStatus.MemoryLimitExceeded;
+                        details.Add(new TestCaseRunResult(tc.Id, false, SubmissionStatus.MemoryLimitExceeded, res.ElapsedMs, "Vượt quá bộ nhớ cho phép"));
+                    }
+                    else if (res.ExitCode != 0)
+                    {
+                        if (overallStatus == SubmissionStatus.Accepted) overallStatus = SubmissionStatus.RuntimeError;
+                        details.Add(new TestCaseRunResult(tc.Id, false, SubmissionStatus.RuntimeError, res.ElapsedMs, res.Stderr));
                     }
                     else
                     {
-                        isAc = OutputComparer.AreEqual(res.Stdout, expected, compareMode, floatEpsilon);
-                    }
+                        bool isAc;
+                        string? checkerMsg = null;
 
-                    if (isAc)
-                    {
-                        passed++;
-                        details.Add(new TestCaseRunResult(tc.Id, true, SubmissionStatus.Accepted, res.ElapsedMs));
-                    }
-                    else
-                    {
-                        if (overallStatus == SubmissionStatus.Accepted) overallStatus = SubmissionStatus.WrongAnswer;
-                        details.Add(new TestCaseRunResult(tc.Id, false, SubmissionStatus.WrongAnswer, res.ElapsedMs, checkerMsg));
+                        if (compareMode == OutputCompareMode.CustomChecker && !string.IsNullOrWhiteSpace(checkerScript))
+                        {
+                            await File.WriteAllTextAsync(Path.Combine(tempDir, "checker.py"), checkerScript, ct);
+                            await File.WriteAllTextAsync(Path.Combine(tempDir, "input.txt"), input, ct);
+                            await File.WriteAllTextAsync(Path.Combine(tempDir, "expected.txt"), expected, ct);
+                            await File.WriteAllTextAsync(Path.Combine(tempDir, "actual.txt"), res.Stdout, ct);
+
+                            var chk = await ExecDockerAsync(
+                                tempDir, 128, 3000, "sandbox-python",
+                                "python3 /sandbox/checker.py /sandbox/input.txt /sandbox/expected.txt /sandbox/actual.txt",
+                                stdin: null, ct);
+                            isAc = chk.ExitCode == 0;
+                            checkerMsg = string.IsNullOrWhiteSpace(chk.Stdout) ? chk.Stderr : chk.Stdout;
+                        }
+                        else
+                        {
+                            isAc = OutputComparer.AreEqual(res.Stdout, expected, compareMode, floatEpsilon);
+                        }
+
+                        if (isAc)
+                        {
+                            passed++;
+                            details.Add(new TestCaseRunResult(tc.Id, true, SubmissionStatus.Accepted, res.ElapsedMs));
+                        }
+                        else
+                        {
+                            if (overallStatus == SubmissionStatus.Accepted) overallStatus = SubmissionStatus.WrongAnswer;
+                            details.Add(new TestCaseRunResult(tc.Id, false, SubmissionStatus.WrongAnswer, res.ElapsedMs, checkerMsg));
+                        }
                     }
                 }
+
+                return new CodeRunResult(overallStatus, passed, cases.Count, maxTime, null, details);
             }
-
-            return new CodeRunResult(overallStatus, passed, cases.Count, maxTime, null, details);
+            finally
+            {
+                _dockerSlots.Release();
+            }
         }
         finally
         {
-            if (Directory.Exists(tempDir))
-                Directory.Delete(tempDir, recursive: true);
+            TryDeleteDirectory(tempDir);
         }
     }
 
@@ -191,21 +212,31 @@ public class DockerCodeRunner
             var spec = ResolveLanguage(language);
             await File.WriteAllTextAsync(Path.Combine(tempDir, spec.FileName), sourceCode, ct);
 
-            var compileErr = await CompileIfNeededAsync(tempDir, spec, ct);
-            if (compileErr is not null)
-                return (compileErr.Value.Status.ToString(), "", compileErr.Value.Message, 0);
+            var acquired = await _dockerSlots.WaitAsync(Math.Min(_slotWaitMs, 15_000), ct);
+            if (!acquired)
+                return ("RuntimeError", "", "Hệ thống chấm đang bận, vui lòng thử lại sau ít giây.", 0);
 
-            var res = await ExecDockerAsync(tempDir, 256, 2000, spec.Image, spec.BuildRunCommand(256), customInput, ct);
+            try
+            {
+                var compileErr = await CompileIfNeededAsync(tempDir, spec, ct);
+                if (compileErr is not null)
+                    return (compileErr.Value.Status.ToString(), "", compileErr.Value.Message, 0);
 
-            if (res.TimedOut) return ("TimeLimitExceeded", "", "Vượt quá 2000ms", res.ElapsedMs);
-            if (res.ExitCode == 137) return ("MemoryLimitExceeded", "", "Vượt quá 256MB", res.ElapsedMs);
-            if (res.ExitCode != 0) return ("RuntimeError", res.Stdout, res.Stderr, res.ElapsedMs);
-            return ("Success", res.Stdout, null, res.ElapsedMs);
+                var res = await ExecDockerAsync(tempDir, 256, 2000, spec.Image, spec.BuildRunCommand(256), customInput, ct);
+
+                if (res.TimedOut) return ("TimeLimitExceeded", "", "Vượt quá 2000ms", res.ElapsedMs);
+                if (res.ExitCode == 137) return ("MemoryLimitExceeded", "", "Vượt quá 256MB", res.ElapsedMs);
+                if (res.ExitCode != 0) return ("RuntimeError", res.Stdout, res.Stderr, res.ElapsedMs);
+                return ("Success", res.Stdout, null, res.ElapsedMs);
+            }
+            finally
+            {
+                _dockerSlots.Release();
+            }
         }
         finally
         {
-            if (Directory.Exists(tempDir))
-                Directory.Delete(tempDir, recursive: true);
+            TryDeleteDirectory(tempDir);
         }
     }
 
@@ -233,32 +264,42 @@ public class DockerCodeRunner
             var spec = ResolveLanguage(language);
             await File.WriteAllTextAsync(Path.Combine(tempDir, spec.FileName), sourceCode, ct);
 
-            var compileErr = await CompileIfNeededAsync(tempDir, spec, ct);
-            if (compileErr is not null)
-            {
-                return inputs
-                    .Select(_ => (compileErr.Value.Status.ToString(), "", (string?)compileErr.Value.Message, 0))
-                    .ToList();
-            }
+            var acquired = await _dockerSlots.WaitAsync(_slotWaitMs, ct);
+            if (!acquired)
+                return inputs.Select(_ => ("RuntimeError", "", (string?)"Hệ thống chấm đang bận, vui lòng thử lại sau ít giây.", 0)).ToList();
 
-            var results = new List<(string, string, string?, int)>(inputs.Count);
-            foreach (var item in inputs)
+            try
             {
-                var mem = Math.Clamp(item.MemoryLimitMb > 0 ? item.MemoryLimitMb : 256, 64, 512);
-                var tl = Math.Clamp(item.TimeLimitMs > 0 ? item.TimeLimitMs : 2000, 200, 10000);
-                var res = await ExecDockerAsync(tempDir, mem, tl, spec.Image, spec.BuildRunCommand(mem), item.Input, ct);
+                var compileErr = await CompileIfNeededAsync(tempDir, spec, ct);
+                if (compileErr is not null)
+                {
+                    return inputs
+                        .Select(_ => (compileErr.Value.Status.ToString(), "", (string?)compileErr.Value.Message, 0))
+                        .ToList();
+                }
 
-                if (res.TimedOut) results.Add(("TimeLimitExceeded", "", $"Vượt quá {tl}ms", res.ElapsedMs));
-                else if (res.ExitCode == 137) results.Add(("MemoryLimitExceeded", "", $"Vượt quá {mem}MB", res.ElapsedMs));
-                else if (res.ExitCode != 0) results.Add(("RuntimeError", res.Stdout, res.Stderr, res.ElapsedMs));
-                else results.Add(("Success", res.Stdout, null, res.ElapsedMs));
+                var results = new List<(string, string, string?, int)>(inputs.Count);
+                foreach (var item in inputs)
+                {
+                    var mem = Math.Clamp(item.MemoryLimitMb > 0 ? item.MemoryLimitMb : 256, 64, 512);
+                    var tl = Math.Clamp(item.TimeLimitMs > 0 ? item.TimeLimitMs : 2000, 200, 10000);
+                    var res = await ExecDockerAsync(tempDir, mem, tl, spec.Image, spec.BuildRunCommand(mem), item.Input, ct);
+
+                    if (res.TimedOut) results.Add(("TimeLimitExceeded", "", $"Vượt quá {tl}ms", res.ElapsedMs));
+                    else if (res.ExitCode == 137) results.Add(("MemoryLimitExceeded", "", $"Vượt quá {mem}MB", res.ElapsedMs));
+                    else if (res.ExitCode != 0) results.Add(("RuntimeError", res.Stdout, res.Stderr, res.ElapsedMs));
+                    else results.Add(("Success", res.Stdout, null, res.ElapsedMs));
+                }
+                return results;
             }
-            return results;
+            finally
+            {
+                _dockerSlots.Release();
+            }
         }
         finally
         {
-            if (Directory.Exists(tempDir))
-                Directory.Delete(tempDir, recursive: true);
+            TryDeleteDirectory(tempDir);
         }
     }
 
@@ -285,7 +326,8 @@ public class DockerCodeRunner
     private static async Task<(int ExitCode, string Stdout, string Stderr, int ElapsedMs, bool TimedOut)> ExecDockerAsync(
         string hostDir, int memoryMb, int timeoutMs, string image, string cmd, string? stdin, CancellationToken ct)
     {
-        var args = $"run --rm -i --network none --cap-drop=ALL --security-opt=no-new-privileges --pids-limit 64 --memory={memoryMb}m --memory-swap={memoryMb}m --cpus=0.5 -v \"{hostDir}:/sandbox\" {image} sh -c \"{cmd}\"";
+        var containerName = $"wct-{Guid.NewGuid():N}";
+        var args = $"run --rm --name {containerName} -i --network none --cap-drop=ALL --security-opt=no-new-privileges --pids-limit 64 --memory={memoryMb}m --memory-swap={memoryMb}m --cpus=0.5 -v \"{hostDir}:/sandbox\" {image} sh -c \"{cmd}\"";
         var psi = new ProcessStartInfo("docker", args)
         {
             RedirectStandardInput = true,
@@ -317,9 +359,40 @@ public class DockerCodeRunner
         catch (OperationCanceledException)
         {
             try { process.Kill(entireProcessTree: true); } catch { }
+            await ForceRemoveContainerAsync(containerName);
             sw.Stop();
             return (-1, "", "Time Limit Exceeded", (int)sw.ElapsedMilliseconds, true);
         }
+    }
+
+    // Dọn triệt để container bên trong Docker daemon khi TLE/hủy để tránh zombie ăn CPU/RAM
+    private static async Task ForceRemoveContainerAsync(string containerName)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("docker", $"rm -f {containerName}")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            using var rm = Process.Start(psi);
+            if (rm is null) return;
+            using var rmCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await rm.WaitForExitAsync(rmCts.Token);
+        }
+        catch { /* ignore cleanup failure */ }
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: true);
+        }
+        catch { /* ignore temp cleanup failure so grading verdict is never lost */ }
     }
 
     private static async Task<string> ReadLimitedAsync(StreamReader reader, int maxChars, CancellationToken ct)
@@ -361,7 +434,8 @@ public class DockerCodeRunner
                 tc.MemoryLimitMb));
         }
 
-        var client = _httpFactory!.CreateClient();
+        var client = _httpFactory!.CreateClient("SandboxRunner");
+        client.Timeout = TimeSpan.FromSeconds(60);
         using var req = new HttpRequestMessage(HttpMethod.Post, $"{_remoteBaseUrl}/api/sandbox-runner/run")
         {
             Content = JsonContent.Create(new SandboxRunRequest(
@@ -397,7 +471,8 @@ public class DockerCodeRunner
     private async Task<(string Status, string Output, string? Error, int ElapsedMs)> RunCustomRemoteAsync(
         string language, string sourceCode, string customInput, CancellationToken ct)
     {
-        var client = _httpFactory!.CreateClient();
+        var client = _httpFactory!.CreateClient("SandboxRunner");
+        client.Timeout = TimeSpan.FromSeconds(60);
         using var req = new HttpRequestMessage(HttpMethod.Post, $"{_remoteBaseUrl}/api/sandbox-runner/run-custom")
         {
             Content = JsonContent.Create(new SandboxRunCustomRequest(language, sourceCode, customInput))

@@ -122,9 +122,13 @@ public class ClassroomsController : ControllerBase
 
         if (existing is not null)
         {
-            return Conflict(existing.Status == EnrollmentStatus.Pending
-                ? "Bạn đã gửi yêu cầu, đang chờ giảng viên duyệt."
-                : "Bạn đã ở trong lớp này.");
+            var msg = existing.Status switch
+            {
+                EnrollmentStatus.Pending => "Bạn đã gửi yêu cầu, đang chờ giảng viên duyệt.",
+                EnrollmentStatus.Rejected => "Yêu cầu tham gia lớp trước đó đã bị từ chối. Vui lòng liên hệ giảng viên.",
+                _ => "Bạn đã ở trong lớp này."
+            };
+            return Conflict(msg);
         }
 
         _db.ClassroomStudents.Add(new ClassroomStudent
@@ -270,16 +274,23 @@ public class ClassroomsController : ControllerBase
             .Where(u => normalized.Contains(u.Username.ToLower()) || normalized.Contains(u.Email.ToLower()))
             .ToListAsync(ct);
 
-        var existingIds = (await _db.ClassroomStudents
+        var existing = await _db.ClassroomStudents
             .Where(cs => cs.ClassroomId == id)
-            .Select(cs => cs.StudentId)
-            .ToListAsync(ct))
-            .ToHashSet();
+            .ToDictionaryAsync(cs => cs.StudentId, ct);
 
         var added = 0;
+        var approvedPending = 0;
         foreach (var u in users)
         {
-            if (existingIds.Contains(u.Id)) continue;
+            if (existing.TryGetValue(u.Id, out var row))
+            {
+                if (row.Status == EnrollmentStatus.Pending)
+                {
+                    row.Status = EnrollmentStatus.Approved;
+                    approvedPending++;
+                }
+                continue;
+            }
             _db.ClassroomStudents.Add(new ClassroomStudent
             {
                 ClassroomId = id,
@@ -295,11 +306,11 @@ public class ClassroomsController : ControllerBase
             Action = "ImportStudents",
             TargetEntity = "Classroom",
             TargetId = id,
-            Details = $"Imported {added} students"
+            Details = $"Imported {added} new, approved {approvedPending} pending"
         });
 
         await _db.SaveChangesAsync(ct);
-        return Ok(new { AddedCount = added, MatchedUsers = users.Count });
+        return Ok(new { AddedCount = added, ApprovedPendingCount = approvedPending, MatchedUsers = users.Count });
     }
 }
 

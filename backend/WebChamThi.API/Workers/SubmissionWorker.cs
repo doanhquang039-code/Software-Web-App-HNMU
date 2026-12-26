@@ -19,8 +19,8 @@ public class SubmissionWorker : BackgroundService
     private readonly DockerCodeRunner _dockerRunner;
     private readonly IAiGraderService _aiGrader;
     private readonly ILogger<SubmissionWorker> _logger;
-    // Chấm song song tối đa 4 bài cùng lúc để chịu tải cuối giờ thi
-    private readonly SemaphoreSlim _concurrency = new(4, 4);
+    // Chấm song song cấu hình qua Grading:MaxConcurrency (mặc định 4)
+    private readonly SemaphoreSlim _concurrency;
 
     public SubmissionWorker(
         SubmissionQueue queue,
@@ -29,7 +29,8 @@ public class SubmissionWorker : BackgroundService
         SqlGraderService sqlGrader,
         DockerCodeRunner dockerRunner,
         IAiGraderService aiGrader,
-        ILogger<SubmissionWorker> logger)
+        ILogger<SubmissionWorker> logger,
+        IConfiguration? config = null)
     {
         _queue = queue;
         _scopeFactory = scopeFactory;
@@ -38,36 +39,122 @@ public class SubmissionWorker : BackgroundService
         _dockerRunner = dockerRunner;
         _aiGrader = aiGrader;
         _logger = logger;
+        var maxWorkers = Math.Clamp(config?.GetValue("Grading:MaxConcurrency", 4) ?? 4, 1, 16);
+        _concurrency = new SemaphoreSlim(maxWorkers, maxWorkers);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        // Khôi phục bài Pending/Grading bị bỏ sót sau khi restart API
+        await RecoverStaleSubmissionsAsync(TimeSpan.Zero, stoppingToken);
+
+        // Quét bù định kỳ mỗi 60s cho các bài kẹt quá 3 phút
+        var recoveryLoop = RunRecoveryLoopAsync(stoppingToken);
         var runningTasks = new List<Task>();
 
-        await foreach (var submissionId in _queue.DequeueAllAsync(stoppingToken))
+        try
         {
-            await _concurrency.WaitAsync(stoppingToken);
-            var task = Task.Run(async () =>
+            await foreach (var submissionId in _queue.DequeueAllAsync(stoppingToken))
             {
-                try
+                await _concurrency.WaitAsync(stoppingToken);
+                var task = Task.Run(async () =>
                 {
-                    await ProcessSubmissionAsync(submissionId, stoppingToken);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Lỗi khi chấm bài nộp {SubmissionId}", submissionId);
-                }
-                finally
-                {
-                    _concurrency.Release();
-                }
-            }, stoppingToken);
+                    try
+                    {
+                        await ProcessSubmissionAsync(submissionId, stoppingToken);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Lỗi khi chấm bài nộp {SubmissionId}", submissionId);
+                        await MarkSubmissionFailedAsync(submissionId, ex.Message);
+                    }
+                    finally
+                    {
+                        _concurrency.Release();
+                    }
+                }, stoppingToken);
 
-            runningTasks.RemoveAll(t => t.IsCompleted);
-            runningTasks.Add(task);
+                runningTasks.RemoveAll(t => t.IsCompleted);
+                runningTasks.Add(task);
+            }
         }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Graceful shutdown
+        }
+        finally
+        {
+            await Task.WhenAll(runningTasks);
+            try { await recoveryLoop; } catch (OperationCanceledException) { }
+        }
+    }
 
-        await Task.WhenAll(runningTasks);
+    private async Task RunRecoveryLoopAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(60));
+        while (await timer.WaitForNextTickAsync(ct))
+        {
+            await RecoverStaleSubmissionsAsync(TimeSpan.FromMinutes(3), ct);
+        }
+    }
+
+    public async Task<int> RecoverStaleSubmissionsAsync(TimeSpan staleThreshold, CancellationToken ct)
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var cutoff = DateTime.UtcNow - staleThreshold;
+
+            var stuckIds = await db.Submissions.AsNoTracking()
+                .Where(s => s.Status == SubmissionStatus.Pending
+                    || (s.Status == SubmissionStatus.Grading && s.SubmittedAt <= cutoff))
+                .OrderBy(s => s.SubmittedAt)
+                .Take(200)
+                .Select(s => s.Id)
+                .ToListAsync(ct);
+
+            var requeued = 0;
+            foreach (var id in stuckIds)
+            {
+                if (_queue.TryEnqueue(id))
+                    requeued++;
+            }
+
+            if (requeued > 0)
+                _logger.LogWarning("Đã khôi phục {Count} bài nộp bị kẹt vào hàng đợi chấm.", requeued);
+            return requeued;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Không thể khôi phục bài nộp Pending/Grading từ DB.");
+            return 0;
+        }
+    }
+
+    private async Task MarkSubmissionFailedAsync(int submissionId, string errorMessage)
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var sub = await db.Submissions.FindAsync(submissionId);
+            if (sub is null) return;
+
+            sub.Status = SubmissionStatus.RuntimeError;
+            sub.Score = 0m;
+            sub.AiFeedbackJson = JsonSerializer.Serialize(new
+            {
+                error = "Hệ thống gặp lỗi khi chấm bài. Vui lòng báo giảng viên chạy Rejudge hoặc thử nộp lại.",
+                details = errorMessage
+            });
+            await db.SaveChangesAsync();
+            await NotifyAsync(sub, CancellationToken.None);
+        }
+        catch (Exception innerEx)
+        {
+            _logger.LogError(innerEx, "Không thể cập nhật trạng thái lỗi cho bài nộp {SubmissionId}", submissionId);
+        }
     }
 
     private async Task ProcessSubmissionAsync(int submissionId, CancellationToken ct)
@@ -204,4 +291,3 @@ public class SubmissionWorker : BackgroundService
                 s.AiFeedbackJson
             }, ct);
 }
-

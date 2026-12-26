@@ -557,9 +557,34 @@ public class ExamsController : ControllerBase
         if (!await _scope.CanManageExamAsync(uid, role, id, ct))
             return Forbid();
 
+        var examMeta = await _db.Exams.AsNoTracking()
+            .Where(e => e.Id == id)
+            .Select(e => new
+            {
+                e.Id,
+                e.StartTime,
+                e.EndTime,
+                e.IsPractice,
+                DirectQuestionIds = e.Questions.Select(q => q.Id).ToList(),
+                VariantQuestionIds = e.Variants.SelectMany(v => v.VariantQuestions.Select(vq => vq.QuestionId)).ToList()
+            })
+            .FirstOrDefaultAsync(ct);
+        if (examMeta is null) return NotFound();
+
+        var allQuestionIds = examMeta.DirectQuestionIds
+            .Concat(examMeta.VariantQuestionIds)
+            .Distinct()
+            .ToHashSet();
+        var windowEnd = examMeta.EndTime.AddMinutes(5);
+
         var results = await _db.Submissions
             .AsNoTracking()
-            .Where(s => s.Question.ExamId == id)
+            .Where(s => s.Question.ExamId == id
+                || (allQuestionIds.Contains(s.QuestionId)
+                    && s.AssignmentId == null
+                    && s.SubmittedAt >= examMeta.StartTime
+                    && (examMeta.IsPractice || s.SubmittedAt <= windowEnd)))
+            .OrderByDescending(s => s.SubmittedAt)
             .Select(s => new
             {
                 s.Id,
@@ -640,13 +665,30 @@ public class ExamsController : ControllerBase
     public async Task<IActionResult> LogProctorEvent(int id, [FromBody] ProctorEventRequest req, CancellationToken ct)
     {
         var uid = int.Parse(User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)!.Value);
+        var role = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value;
+        var exam = await _db.Exams.AsNoTracking()
+            .Where(e => e.Id == id)
+            .Select(e => new { e.Id, e.ClassroomId, e.IsPractice })
+            .FirstOrDefaultAsync(ct);
+        if (exam is null) return NotFound("Kỳ thi không tồn tại.");
+
+        if (role == "Student" && exam.ClassroomId.HasValue)
+        {
+            var approved = await _db.ClassroomStudents.AnyAsync(
+                cs => cs.ClassroomId == exam.ClassroomId.Value && cs.StudentId == uid && cs.Status == EnrollmentStatus.Approved, ct);
+            if (!approved) return Forbid();
+        }
+
+        if (string.IsNullOrWhiteSpace(req.EventType))
+            return BadRequest("Loại sự kiện không hợp lệ.");
+
         var ip = HttpContext.Connection.RemoteIpAddress?.ToString();
 
         _db.ProctorLogs.Add(new ProctorLog
         {
             ExamId = id,
             StudentId = uid,
-            EventType = req.EventType,
+            EventType = req.EventType.Trim().Length > 40 ? req.EventType.Trim()[..40] : req.EventType.Trim(),
             Details = req.Details,
             IpAddress = ip,
             CreatedAt = DateTime.UtcNow

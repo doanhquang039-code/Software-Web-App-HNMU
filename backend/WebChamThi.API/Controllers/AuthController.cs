@@ -30,14 +30,23 @@ public class AuthController : ControllerBase
     [EnableRateLimiting("AuthPolicy")]
     public async Task<IActionResult> Register([FromBody] RegisterRequest req, CancellationToken ct)
     {
-        if (await _db.Users.AnyAsync(u => u.Username == req.Username || u.Email == req.Email, ct))
+        if (string.IsNullOrWhiteSpace(req.Username) || req.Username.Trim().Length < 3)
+            return BadRequest("Tên đăng nhập phải có ít nhất 3 ký tự.");
+        if (string.IsNullOrWhiteSpace(req.Email) || !req.Email.Contains('@'))
+            return BadRequest("Email không hợp lệ.");
+        if (string.IsNullOrWhiteSpace(req.Password) || req.Password.Length < 6)
+            return BadRequest("Mật khẩu phải có ít nhất 6 ký tự.");
+
+        var username = req.Username.Trim();
+        var email = req.Email.Trim();
+        if (await _db.Users.AnyAsync(u => u.Username == username || u.Email == email, ct))
             return Conflict("Username hoặc Email đã tồn tại.");
 
         var user = new User
         {
-            Username = req.Username,
-            FullName = req.FullName,
-            Email = req.Email,
+            Username = username,
+            FullName = string.IsNullOrWhiteSpace(req.FullName) ? username : req.FullName.Trim(),
+            Email = email,
             Role = UserRole.Student
         };
         user.PasswordHash = _hasher.HashPassword(user, req.Password);

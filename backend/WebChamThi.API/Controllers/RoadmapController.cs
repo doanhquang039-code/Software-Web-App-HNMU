@@ -38,20 +38,21 @@ public class RoadmapController : ControllerBase
                 ExamId = s.Question.ExamId,
                 ExamTitle = s.Question.Exam != null ? s.Question.Exam.Title : null,
                 IsPractice = s.Question.Exam != null ? s.Question.Exam.IsPractice : true,
+                IsPublished = s.Question.Exam == null || s.Question.Exam.IsPractice || s.Question.Exam.IsScorePublished,
                 QuestionTitle = s.Question.Title,
                 MaxScore = s.Question.MaxScore
             })
             .ToListAsync(ct);
 
         var acceptedIds = mySubs
-            .Where(s => s.Status == SubmissionStatus.Accepted)
+            .Where(s => s.Status == SubmissionStatus.Accepted && s.IsPublished)
             .Select(s => s.QuestionId)
             .Distinct()
             .ToHashSet();
 
-        // Thống kê bài thi thử, kiểm tra trên lớp và bài tập Assignment đã nộp
+        // Thống kê bài thi thử, kiểm tra trên lớp đã công bố và bài tập Assignment đã nộp
         var assessedSubs = mySubs
-            .Where(s => (s.ExamId.HasValue || s.AssignmentId.HasValue) && s.Score.HasValue)
+            .Where(s => (s.ExamId.HasValue || s.AssignmentId.HasValue) && s.Score.HasValue && s.IsPublished)
             .OrderByDescending(s => s.SubmittedAt)
             .Take(10)
             .Select(s => new

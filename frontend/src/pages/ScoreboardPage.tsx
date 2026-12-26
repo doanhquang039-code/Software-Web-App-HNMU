@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import api from '../utils/api';
+import { downloadCsv } from '../utils/csv';
 
 interface ProblemCell {
   questionId: number;
@@ -46,11 +47,27 @@ export default function ScoreboardPage() {
   if (loading) return <div style={{ textAlign: 'center', padding: '3rem' }}><span className="spinner" /></div>;
   if (!data) return <div className="card">Không tải được bảng xếp hạng.</div>;
 
+  const exportScoreboardCsv = () => {
+    if (!data) return;
+    const headers = [
+      'Rank', 'StudentId', 'StudentName', 'SolvedCount', 'TotalPenaltyMinutes',
+      ...data.questions.map((q, i) => `Bai ${String.fromCharCode(65 + i)} - ${q.title}`)
+    ];
+    const rows = data.rows.map(r => [
+      r.rank, r.studentId, r.studentName, r.solvedCount, r.totalPenaltyMinutes,
+      ...r.problems.map(p => p.solved ? `+${p.penaltyMinutes}(${p.attemptsBeforeAc})` : p.attemptsBeforeAc > 0 ? `-${p.attemptsBeforeAc}` : '')
+    ]);
+    downloadCsv(`icpc-scoreboard-exam-${data.id}.csv`, headers, rows);
+  };
+
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '0.75rem' }}>
         <h2 className="page-title" style={{ marginBottom: 0 }}>🏆 Bảng xếp hạng ICPC — {data.title}</h2>
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
+        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <button className="btn btn-success btn-sm" onClick={exportScoreboardCsv} disabled={data.rows.length === 0}>
+            📥 Xuất CSV
+          </button>
           <button className="btn btn-secondary btn-sm" onClick={load}>🔄 Làm mới</button>
           <Link to="/exams" className="btn btn-primary btn-sm">← Quay lại</Link>
         </div>

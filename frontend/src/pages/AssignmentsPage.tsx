@@ -65,8 +65,10 @@ export default function AssignmentsPage() {
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [classrooms, setClassrooms] = useState<Classroom[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [detail, setDetail] = useState<{ questions: AssignmentQuestion[] } | null>(null);
+  const [detail, setDetail] = useState<{ questions: AssignmentQuestion[]; isPublished?: boolean } | null>(null);
   const [gradebook, setGradebook] = useState<Gradebook | null>(null);
+  const [bankOptions, setBankOptions] = useState<{ id: number; title: string; difficulty: string }[]>([]);
+  const [pickBankId, setPickBankId] = useState('');
   const [questionIds, setQuestionIds] = useState('');
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
@@ -90,7 +92,10 @@ export default function AssignmentsPage() {
   useEffect(() => {
     let active = true;
     api.get('/api/assignments').then(r => { if (active) setAssignments(r.data); });
-    if (canManage) api.get('/api/classrooms/my').then(r => { if (active) setClassrooms(r.data); });
+    if (canManage) {
+      api.get('/api/classrooms/my').then(r => { if (active) setClassrooms(r.data); });
+      api.get('/api/bank/questions').then(r => { if (active) setBankOptions(r.data); }).catch(() => {});
+    }
     return () => { active = false; };
   }, [canManage]);
 
@@ -152,6 +157,19 @@ export default function AssignmentsPage() {
     }
   };
 
+  const togglePublish = async (publish: boolean) => {
+    if (!selectedId) return;
+    setMsg(''); setErr('');
+    try {
+      await api.put(`/api/assignments/${selectedId}/publish?publish=${publish}`);
+      setMsg(publish ? 'Đã công bố assignment cho sinh viên.' : 'Đã chuyển assignment về bản nháp.');
+      await loadAssignments();
+      await selectAssignment(selectedId);
+    } catch (ex: any) {
+      setErr(ex.response?.data || 'Không cập nhật được trạng thái công bố.');
+    }
+  };
+
   const exportCsv = async () => {
     if (!selectedId) return;
     const response = await api.get(`/api/assignments/${selectedId}/gradebook/export`, {
@@ -175,31 +193,55 @@ export default function AssignmentsPage() {
         <div className="card" style={{ marginBottom: '1.25rem' }}>
           <h3>Tạo assignment mới</h3>
           <form onSubmit={createAssignment} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: '0.75rem', marginTop: '0.75rem' }}>
-            <input className="form-input" placeholder="Tên assignment" value={form.title}
-              onChange={e => setForm({ ...form, title: e.target.value })} required />
-            <select className="form-select" value={form.classroomId}
-              onChange={e => setForm({ ...form, classroomId: e.target.value })} required>
-              <option value="">Chọn lớp</option>
-              {classrooms.map(c => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
-            </select>
-            <input className="form-input" type="datetime-local" value={form.opensAt}
-              onChange={e => setForm({ ...form, opensAt: e.target.value })} required />
-            <input className="form-input" type="datetime-local" value={form.dueAt}
-              onChange={e => setForm({ ...form, dueAt: e.target.value })} required />
-            <input className="form-input" type="datetime-local" value={form.lateDueAt}
-              onChange={e => setForm({ ...form, lateDueAt: e.target.value })} />
-            <input className="form-input" type="number" min="0" max="100" value={form.latePenaltyPercent}
-              onChange={e => setForm({ ...form, latePenaltyPercent: Number(e.target.value) })} />
-            <input className="form-input" type="number" min="0.01" step="0.01" value={form.weight}
-              onChange={e => setForm({ ...form, weight: Number(e.target.value) })} />
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <div>
+              <label className="form-label">Tên assignment</label>
+              <input className="form-input" placeholder="VD: Lab 1 - Vòng lặp" value={form.title}
+                onChange={e => setForm({ ...form, title: e.target.value })} required />
+            </div>
+            <div>
+              <label className="form-label">Lớp học</label>
+              <select className="form-select" value={form.classroomId}
+                onChange={e => setForm({ ...form, classroomId: e.target.value })} required>
+                <option value="">Chọn lớp</option>
+                {classrooms.map(c => <option key={c.id} value={c.id}>{c.code} - {c.name}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="form-label">Thời điểm mở bài</label>
+              <input className="form-input" type="datetime-local" value={form.opensAt}
+                onChange={e => setForm({ ...form, opensAt: e.target.value })} required />
+            </div>
+            <div>
+              <label className="form-label">Deadline nộp đúng hạn</label>
+              <input className="form-input" type="datetime-local" value={form.dueAt}
+                onChange={e => setForm({ ...form, dueAt: e.target.value })} required />
+            </div>
+            <div>
+              <label className="form-label">Hạn nộp muộn (tùy chọn)</label>
+              <input className="form-input" type="datetime-local" value={form.lateDueAt}
+                onChange={e => setForm({ ...form, lateDueAt: e.target.value })} />
+            </div>
+            <div>
+              <label className="form-label">% phạt nộp muộn</label>
+              <input className="form-input" type="number" min="0" max="100" value={form.latePenaltyPercent}
+                onChange={e => setForm({ ...form, latePenaltyPercent: Number(e.target.value) })} />
+            </div>
+            <div>
+              <label className="form-label">Trọng số assignment</label>
+              <input className="form-input" type="number" min="0.01" step="0.01" value={form.weight}
+                onChange={e => setForm({ ...form, weight: Number(e.target.value) })} />
+            </div>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', alignSelf: 'end', paddingBottom: '0.55rem' }}>
               <input type="checkbox" checked={form.isPublished}
                 onChange={e => setForm({ ...form, isPublished: e.target.checked })} />
               Công bố cho sinh viên
             </label>
-            <textarea className="form-input" placeholder="Mô tả" value={form.description}
-              onChange={e => setForm({ ...form, description: e.target.value })} style={{ gridColumn: '1 / -1' }} />
-            <button type="submit" className="btn btn-primary">Tạo assignment</button>
+            <div style={{ gridColumn: '1 / -1' }}>
+              <label className="form-label">Mô tả</label>
+              <textarea className="form-input" placeholder="Hướng dẫn, yêu cầu nộp bài..." value={form.description}
+                onChange={e => setForm({ ...form, description: e.target.value })} />
+            </div>
+            <button type="submit" className="btn btn-primary" style={{ justifySelf: 'start' }}>+ Tạo assignment</button>
           </form>
         </div>
       )}
@@ -224,7 +266,20 @@ export default function AssignmentsPage() {
 
       {selectedId && detail && (
         <div className="card" style={{ marginTop: '1.25rem' }}>
-          <h3>Câu hỏi assignment</h3>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.5rem' }}>
+            <h3 style={{ margin: 0 }}>Câu hỏi assignment</h3>
+            {canManage && (
+              <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                <span className={`badge ${detail.isPublished ? 'badge-green' : 'badge-yellow'}`}>
+                  {detail.isPublished ? 'Đã công bố' : 'Bản nháp'}
+                </span>
+                <button type="button" className="btn btn-secondary btn-sm"
+                  onClick={() => togglePublish(!detail.isPublished)}>
+                  {detail.isPublished ? 'Chuyển về nháp' : '📢 Công bố ngay'}
+                </button>
+              </div>
+            )}
+          </div>
           {detail.questions.map(q => (
             <div key={q.questionId} style={{ padding: '0.75rem', borderBottom: '1px solid #e2e8f0' }}>
               <strong>{q.orderIndex}. {q.title}</strong>
@@ -241,8 +296,23 @@ export default function AssignmentsPage() {
           ))}
 
           {canManage && (
-            <div style={{ display: 'flex', gap: '0.5rem', marginTop: '1rem' }}>
-              <input className="form-input" placeholder="Question IDs, VD: 1,2,3"
+            <div style={{ display: 'flex', gap: '0.5rem', marginTop: '1rem', flexWrap: 'wrap' }}>
+              <select className="form-select" style={{ maxWidth: 280 }} value={pickBankId}
+                onChange={e => {
+                  const val = e.target.value;
+                  setPickBankId(val);
+                  if (val) {
+                    setQuestionIds(prev => {
+                      const parts = prev.split(/[,\s]+/).map(x => x.trim()).filter(Boolean);
+                      return parts.includes(val) ? prev : [...parts, val].join(',');
+                    });
+                    setPickBankId('');
+                  }
+                }}>
+                <option value="">+ Chọn nhanh từ Ngân hàng...</option>
+                {bankOptions.map(b => <option key={b.id} value={b.id}>#{b.id} — {b.title} ({b.difficulty})</option>)}
+              </select>
+              <input className="form-input" style={{ flex: 1, minWidth: 180 }} placeholder="Question IDs, VD: 1,2,3"
                 value={questionIds} onChange={e => setQuestionIds(e.target.value)} />
               <button className="btn btn-secondary" onClick={attachQuestions}>Gắn câu hỏi</button>
             </div>

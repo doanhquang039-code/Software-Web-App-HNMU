@@ -1,14 +1,24 @@
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   sqlserver:
     image: mcr.microsoft.com/mssql/server:2022-latest
     container_name: webchamthi-sqlserver
+    restart: unless-stopped
+    logging: *default-logging
     environment:
       ACCEPT_EULA: "Y"
       MSSQL_SA_PASSWORD: "${SA_PASSWORD:?Set SA_PASSWORD in .env}"
-    ports:
-      - "1433:1433"
+      MSSQL_MEMORY_LIMIT_MB: "${MSSQL_MEMORY_LIMIT_MB:-2560}"
+    expose:
+      - "1433"
     volumes:
       - sqlserver_data:/var/opt/mssql
+      - ./backups:/var/opt/mssql/backups
     healthcheck:
       test: /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$${MSSQL_SA_PASSWORD}" -C -Q "SELECT 1" || exit 1
       interval: 10s
@@ -20,15 +30,19 @@ services:
       context: .
       dockerfile: backend/WebChamThi.API/Dockerfile
     container_name: webchamthi-api
+    restart: unless-stopped
+    logging: *default-logging
     depends_on:
       sqlserver:
         condition: service_healthy
       sandbox-runner:
-        condition: service_started
-    ports:
-      - "5050:5050"
+        condition: service_healthy
+    expose:
+      - "5050"
     environment:
       ASPNETCORE_ENVIRONMENT: Production
+      SeedDemoData: "${SEED_DEMO_DATA:-false}"
+      Grading__MaxConcurrency: "${GRADING_MAX_CONCURRENCY:-4}"
       ConnectionStrings__DefaultConnection: "Server=sqlserver;Database=WebChamThiDb;User Id=sa;Password=${SA_PASSWORD:?Set SA_PASSWORD in .env};TrustServerCertificate=True;"
       Jwt__Key: "${JWT_KEY:?Set JWT_KEY in .env}"
       Authentication__Google__ClientId: "${GOOGLE_CLIENT_ID:-}"
@@ -42,25 +56,61 @@ services:
       Storage__SubmissionDir: "/app/storage/submissions"
       SandboxRunner__BaseUrl: "http://sandbox-runner:5050"
       SandboxRunner__ApiKey: "${SANDBOX_RUNNER_API_KEY:?Set SANDBOX_RUNNER_API_KEY in .env}"
+      SandboxRunner__MaxConcurrency: "${SANDBOX_MAX_CONCURRENCY:-4}"
     volumes:
       - ./storage:/app/storage
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:5050/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
 
   sandbox-runner:
     build:
       context: .
       dockerfile: backend/WebChamThi.API/Dockerfile
     container_name: webchamthi-sandbox-runner
+    restart: unless-stopped
+    logging: *default-logging
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       ASPNETCORE_URLS: http://+:5050
       ConnectionStrings__DefaultConnection: "Server=localhost;Database=WebChamThiRunner;User Id=sa;Password=UnusedOnlyForStartup!;TrustServerCertificate=True;"
       SandboxRunner__Enabled: "true"
       SandboxRunner__ApiKey: "${SANDBOX_RUNNER_API_KEY:?Set SANDBOX_RUNNER_API_KEY in .env}"
+      SandboxRunner__MaxConcurrency: "${SANDBOX_MAX_CONCURRENCY:-4}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      - /tmp/webchamthi:/tmp/webchamthi
     expose:
       - "5050"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:5050/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: webchamthi-caddy
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: "${DOMAIN:-localhost}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
 
 volumes:
   sqlserver_data:
-
+  caddy_data:
+  caddy_config:

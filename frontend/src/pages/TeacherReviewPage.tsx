@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import api from '../utils/api';
+import { downloadCsv } from '../utils/csv';
 
 interface PendingReview {
   id: number; questionTitle: string; maxScore: number; studentId: number;
@@ -18,6 +19,8 @@ export default function TeacherReviewPage() {
   const [scores, setScores] = useState<Record<number, string>>({});
   const [loading, setLoading] = useState(true);
   const [approving, setApproving] = useState<number | null>(null);
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
 
   const loadAll = () => {
     setLoading(true);
@@ -40,14 +43,31 @@ export default function TeacherReviewPage() {
     const score = parseFloat(scores[id] ?? '');
     if (isNaN(score)) return alert('Nhập điểm hợp lệ.');
     setApproving(id);
-    await api.post(`/api/teacher/reviews/${id}/approve`, { finalScore: score });
-    setApproving(null);
-    loadAll();
+    setMsg(''); setErr('');
+    try {
+      await api.post(`/api/teacher/reviews/${id}/approve`, { finalScore: score });
+      setMsg(`✅ Đã chốt điểm bài #${id} = ${score}`);
+      loadAll();
+    } catch (ex: any) {
+      setErr(ex?.response?.data || 'Không thể duyệt điểm bài nộp này.');
+    } finally {
+      setApproving(null);
+    }
+  };
+
+  const exportComparisonCsv = () => {
+    downloadCsv(
+      'so-sanh-diem-ai-vs-gv.csv',
+      ['SubmissionId', 'QuestionTitle', 'StudentId', 'AiScore', 'TeacherScore', 'Diff', 'SubmittedAt'],
+      comparison.map(c => [c.id, c.questionTitle, c.studentId, c.aiScore ?? '', c.teacherScore ?? '', c.diff, c.submittedAt])
+    );
   };
 
   return (
     <div>
       <h2 className="page-title">✅ Duyệt điểm tự luận (AI Rubric &amp; Human-in-the-loop)</h2>
+      {msg && <div className="alert alert-info">{msg}</div>}
+      {err && <div className="alert alert-error">{err}</div>}
       {loading ? <div style={{ textAlign: 'center' }}><span className="spinner" /></div>
         : list.length === 0
           ? <div className="card" style={{ textAlign: 'center', color: '#64748b' }}>Không có bài chờ duyệt.</div>
@@ -93,7 +113,12 @@ export default function TeacherReviewPage() {
 
       {/* Bảng so sánh Điểm AI vs Điểm Giáo viên */}
       <div className="card" style={{ marginTop: '1.5rem' }}>
-        <h3 className="section-heading">📊 So sánh Điểm AI gợi ý vs Điểm Giáo viên duyệt</h3>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '0.75rem' }}>
+          <h3 className="section-heading" style={{ marginBottom: 0 }}>📊 So sánh Điểm AI gợi ý vs Điểm Giáo viên duyệt</h3>
+          <button className="btn btn-success btn-sm" onClick={exportComparisonCsv} disabled={comparison.length === 0}>
+            📥 Xuất CSV
+          </button>
+        </div>
         {comparison.length === 0 ? (
           <div style={{ color: '#64748b', fontSize: '0.88rem' }}>Chưa có bài tự luận nào đã duyệt để so sánh.</div>
         ) : (

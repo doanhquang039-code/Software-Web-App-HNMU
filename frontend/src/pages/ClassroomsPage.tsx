@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import api from '../utils/api';
 import { getUser } from '../utils/auth';
+import { downloadCsv } from '../utils/csv';
 
 interface Classroom {
   id: number;
@@ -23,6 +24,14 @@ interface StudentItem {
   joinedAt: string;
 }
 
+interface AssistantItem {
+  id: number;
+  username: string;
+  fullName: string;
+  email: string;
+  invitedAt: string;
+}
+
 export default function ClassroomsPage() {
   const user = getUser();
   const canCreateClass = user?.role === 'Teacher' || user?.role === 'Admin';
@@ -32,6 +41,8 @@ export default function ClassroomsPage() {
   const [joinCode, setJoinCode] = useState('');
   const [selectedClass, setSelectedClass] = useState<Classroom | null>(null);
   const [students, setStudents] = useState<StudentItem[]>([]);
+  const [assistants, setAssistants] = useState<AssistantItem[]>([]);
+  const [taIdentifier, setTaIdentifier] = useState('');
   const [importText, setImportText] = useState('');
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
@@ -70,8 +81,39 @@ export default function ClassroomsPage() {
 
   const viewStudents = async (c: Classroom) => {
     setSelectedClass(c);
-    const { data } = await api.get(`/api/classrooms/${c.id}/students`);
-    setStudents(data);
+    setErr('');
+    const [stuRes, taRes] = await Promise.all([
+      api.get(`/api/classrooms/${c.id}/students`),
+      api.get(`/api/classrooms/${c.id}/assistants`).catch(() => ({ data: [] }))
+    ]);
+    setStudents(stuRes.data);
+    setAssistants(taRes.data);
+  };
+
+  const inviteAssistant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedClass || !taIdentifier.trim()) return;
+    setMsg(''); setErr('');
+    try {
+      const { data } = await api.post(`/api/classrooms/${selectedClass.id}/invite-assistant`, { identifier: taIdentifier.trim() });
+      setMsg(data.message || 'Đã mời trợ giảng.');
+      setTaIdentifier('');
+      await viewStudents(selectedClass);
+    } catch (ex: any) {
+      setErr(ex.response?.data || 'Không thể mời trợ giảng.');
+    }
+  };
+
+  const removeAssistant = async (userId: number) => {
+    if (!selectedClass || !confirm('Gỡ trợ giảng khỏi lớp này?')) return;
+    setMsg(''); setErr('');
+    try {
+      await api.delete(`/api/classrooms/${selectedClass.id}/assistants/${userId}`);
+      setMsg('Đã gỡ trợ giảng khỏi lớp.');
+      await viewStudents(selectedClass);
+    } catch (ex: any) {
+      setErr(ex.response?.data || 'Không thể gỡ trợ giảng.');
+    }
   };
 
   const handleApproval = async (studentId: number, action: 'approve' | 'reject') => {
@@ -95,17 +137,11 @@ export default function ClassroomsPage() {
 
   const exportStudentsCsv = () => {
     if (!selectedClass) return;
-    const header = 'Username,FullName,Email,Status,JoinedAt\n';
-    const rows = students.map(s =>
-      `"${s.username}","${s.fullName || ''}","${s.email || ''}",${s.status},${s.joinedAt}`
-    ).join('\n');
-    const blob = new Blob(['\uFEFF' + header + rows], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `danh-sach-sv-${selectedClass.code}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadCsv(
+      `danh-sach-sv-${selectedClass.code}.csv`,
+      ['Username', 'FullName', 'Email', 'Status', 'JoinedAt'],
+      students.map(s => [s.username, s.fullName || '', s.email || '', s.status, s.joinedAt])
+    );
   };
 
   return (
@@ -179,6 +215,33 @@ export default function ClassroomsPage() {
               <button className="btn btn-secondary btn-sm" onClick={() => setSelectedClass(null)}>Đóng</button>
             </div>
           </div>
+          <div style={{ marginBottom: '1rem', padding: '0.85rem', background: '#f0fdfa', borderRadius: 10, border: '1px solid #99f6e4' }}>
+            <div style={{ fontWeight: 700, fontSize: '0.88rem', marginBottom: '0.5rem', color: '#0f766e' }}>
+              🧑‍🏫 Trợ giảng phụ trách lớp ({assistants.length})
+            </div>
+            {assistants.length > 0 && (
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: canCreateClass ? '0.6rem' : 0 }}>
+                {assistants.map(a => (
+                  <span key={a.id} className="badge badge-teal" style={{ gap: '0.4rem' }}>
+                    {a.fullName || a.username} ({a.username})
+                    {canCreateClass && (
+                      <button type="button" onClick={() => removeAssistant(a.id)}
+                        style={{ border: 'none', background: 'transparent', color: '#991b1b', fontWeight: 800, padding: 0, cursor: 'pointer' }}
+                        title="Gỡ trợ giảng">✕</button>
+                    )}
+                  </span>
+                ))}
+              </div>
+            )}
+            {canCreateClass && (
+              <form onSubmit={inviteAssistant} style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <input className="form-input" style={{ maxWidth: 280 }} placeholder="Username hoặc email trợ giảng..."
+                  value={taIdentifier} onChange={e => setTaIdentifier(e.target.value)} required />
+                <button type="submit" className="btn btn-primary btn-sm">+ Mời trợ giảng (TA)</button>
+              </form>
+            )}
+          </div>
+
           <form onSubmit={importStudents} style={{ marginBottom: '1rem', padding: '0.85rem', background: '#f8fafc', borderRadius: 10 }}>
             <label className="form-label">📥 Import nhanh sinh viên (nhập username hoặc email, mỗi dòng 1 người hoặc cách nhau bởi dấu phẩy)</label>
             <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-start', flexWrap: 'wrap' }}>

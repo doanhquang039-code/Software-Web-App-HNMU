@@ -36,14 +36,35 @@ public class DashboardController : ControllerBase
         };
 
         var now = DateTime.UtcNow;
-        var openExamCount = await _db.Exams.CountAsync(e => e.StartTime <= now && e.EndTime >= now, ct);
+        var openExamCount = user.Role switch
+        {
+            "Admin" => await _db.Exams.CountAsync(e => e.StartTime <= now && e.EndTime >= now, ct),
+            "Teacher" => await _db.Exams.CountAsync(
+                e => e.StartTime <= now && e.EndTime >= now
+                    && (e.CreatedById == uid || (e.ClassroomId.HasValue && e.Classroom!.TeacherId == uid)), ct),
+            "TeachingAssistant" => await _db.Exams.CountAsync(
+                e => e.StartTime <= now && e.EndTime >= now
+                    && e.ClassroomId.HasValue && e.Classroom!.Assistants.Any(a => a.UserId == uid), ct),
+            _ => await _db.Exams.CountAsync(
+                e => e.StartTime <= now && e.EndTime >= now
+                    && ((e.ClassroomId == null && (!e.IsPractice || e.CreatedById == uid))
+                        || (e.ClassroomId.HasValue && _db.ClassroomStudents.Any(cs => cs.ClassroomId == e.ClassroomId.Value && cs.StudentId == uid && cs.Status == EnrollmentStatus.Approved))), ct)
+        };
+
         var bankCount = await _db.Questions.CountAsync(q => q.IsInBank, ct);
-        var submissionCount = isStaff
-            ? await _db.Submissions.CountAsync(ct)
-            : await _db.Submissions.CountAsync(s => s.StudentId == uid, ct);
-        var acceptedCount = isStaff
-            ? await _db.Submissions.CountAsync(s => s.Status == SubmissionStatus.Accepted, ct)
-            : await _db.Submissions.CountAsync(s => s.StudentId == uid && s.Status == SubmissionStatus.Accepted, ct);
+        IQueryable<Submission> visibleSubs = user.Role switch
+        {
+            "Admin" => _db.Submissions,
+            "Teacher" => _db.Submissions.Where(s =>
+                (s.Question.Exam != null && (s.Question.Exam.CreatedById == uid || (s.Question.Exam.Classroom != null && s.Question.Exam.Classroom.TeacherId == uid)))
+                || (s.Assignment != null && (s.Assignment.CreatedById == uid || s.Assignment.Classroom.TeacherId == uid))),
+            "TeachingAssistant" => _db.Submissions.Where(s =>
+                (s.Question.Exam != null && s.Question.Exam.Classroom != null && s.Question.Exam.Classroom.Assistants.Any(a => a.UserId == uid))
+                || (s.Assignment != null && s.Assignment.Classroom.Assistants.Any(a => a.UserId == uid))),
+            _ => _db.Submissions.Where(s => s.StudentId == uid)
+        };
+        var submissionCount = await visibleSubs.CountAsync(ct);
+        var acceptedCount = await visibleSubs.CountAsync(s => s.Status == SubmissionStatus.Accepted, ct);
 
         // Các ngày trong tháng hiện tại đã có bài nộp Accepted (cho Daily Streak Calendar)
         var monthStart = new DateTime(now.Year, now.Month, 1);

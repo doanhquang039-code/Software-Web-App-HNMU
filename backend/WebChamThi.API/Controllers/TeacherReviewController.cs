@@ -108,6 +108,8 @@ public class TeacherReviewController : ControllerBase
             .FirstOrDefaultAsync(s => s.Id == submissionId, ct);
 
         if (submission is null) return NotFound();
+        if (submission.Question.Type != QuestionType.Essay)
+            return BadRequest("Chỉ bài tự luận (Essay) mới duyệt qua luồng AI Rubric.");
 
         var actorId = TryGetActorId();
         var role = ActorRole;

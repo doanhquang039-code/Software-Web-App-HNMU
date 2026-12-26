@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import api from '../utils/api';
 import { getUser } from '../utils/auth';
+import { downloadCsv } from '../utils/csv';
 import SubmissionDetailsBox from '../components/SubmissionDetailsBox';
 
-interface ExamItem { id: number; title: string; }
+interface ExamItem { id: number; title: string; isScorePublished?: boolean; isPractice?: boolean; }
 interface ResultRow {
   id: number; questionId: number; studentId: number; studentName: string;
   questionTitle: string; status: string; score: number | null;
@@ -74,7 +75,9 @@ export default function TeacherGradingPage() {
   const [threshold, setThreshold] = useState(75);
   const [pairs, setPairs] = useState<PlagiarismPair[]>([]);
   const [logs, setLogs] = useState<AuditItem[]>([]);
+  const [auditSearch, setAuditSearch] = useState('');
   const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
 
   // Modals: Xem bài làm & So sánh đạo văn
   const [viewingSub, setViewingSub] = useState<SubmissionDetail | null>(null);
@@ -86,22 +89,29 @@ export default function TeacherGradingPage() {
     api.get('/api/exams').then(r => {
       setExams(r.data);
       if (r.data.length > 0) setSelectedExamId(String(r.data[0].id));
-    });
+    }).catch(() => setErr('Không tải được danh sách kỳ thi.'));
     api.get('/api/bank/questions').then(r => {
       setQuestions(r.data);
       if (r.data.length > 0) setSelectedQId(String(r.data[0].id));
-    });
+    }).catch(() => {});
   }, []);
 
   useEffect(() => {
     if (tab === 'results' && selectedExamId) {
-      api.get(`/api/exams/${selectedExamId}/results`).then(r => setResults(r.data));
+      api.get(`/api/exams/${selectedExamId}/results`)
+        .then(r => setResults(r.data))
+        .catch(ex => { setResults([]); setErr(ex?.response?.data || 'Không có quyền xem bảng điểm kỳ thi này.'); });
     } else if (tab === 'proctor' && selectedExamId) {
-      api.get(`/api/exams/${selectedExamId}/proctor-logs`).then(r => setProctorLogs(r.data));
+      api.get(`/api/exams/${selectedExamId}/proctor-logs`)
+        .then(r => setProctorLogs(r.data))
+        .catch(ex => { setProctorLogs([]); setErr(ex?.response?.data || 'Không tải được nhật ký giám sát.'); });
     } else if (tab === 'audit') {
-      api.get('/api/teacher/grading/audit-logs').then(r => setLogs(r.data));
+      const qs = auditSearch.trim() ? `?search=${encodeURIComponent(auditSearch.trim())}` : '';
+      api.get(`/api/teacher/grading/audit-logs${qs}`)
+        .then(r => setLogs(r.data))
+        .catch(() => setErr('Không tải được AuditLog.'));
     }
-  }, [tab, selectedExamId]);
+  }, [tab, selectedExamId, auditSearch]);
 
   const openSubmissionModal = async (subId: number) => {
     setLoadingSub(true);
@@ -141,37 +151,80 @@ export default function TeacherGradingPage() {
     const score = parseFloat(val);
     if (isNaN(score)) return alert('Điểm không hợp lệ.');
     const reason = prompt('Lý do chỉnh điểm:') || 'Chỉnh sửa thủ công';
-    await api.post(`/api/teacher/grading/submissions/${subId}/override-score`, { score, reason });
-    setMsg(`✅ Đã cập nhật điểm bài #${subId} thành ${score}`);
-    api.get(`/api/exams/${selectedExamId}/results`).then(r => setResults(r.data));
+    setErr('');
+    try {
+      await api.post(`/api/teacher/grading/submissions/${subId}/override-score`, { score, reason });
+      setMsg(`✅ Đã cập nhật điểm bài #${subId} thành ${score}`);
+      api.get(`/api/exams/${selectedExamId}/results`).then(r => setResults(r.data));
+    } catch (ex: any) {
+      setErr(ex?.response?.data || 'Không thể sửa điểm bài nộp này.');
+    }
   };
 
   const rejudgeQuestion = async (qId: number) => {
     const reason = prompt(`Lý do Rejudge câu hỏi #${qId}:`, 'Cập nhật test case');
     if (reason === null) return;
-    const { data } = await api.post(`/api/teacher/grading/rejudge/${qId}`, { reason });
-    setMsg(`🔄 Đã đẩy ${data.requeuedCount} bài vào hàng đợi chấm lại (TestVersion v${data.testVersion}).`);
+    setErr('');
+    try {
+      const { data } = await api.post(`/api/teacher/grading/rejudge/${qId}`, { reason });
+      setMsg(`🔄 Đã đẩy ${data.requeuedCount} bài vào hàng đợi chấm lại (TestVersion v${data.testVersion}).`);
+    } catch (ex: any) {
+      setErr(ex?.response?.data || 'Không thể Rejudge câu hỏi này.');
+    }
   };
 
   const publishScores = async (publish: boolean) => {
     if (!selectedExamId) return;
-    await api.post(`/api/exams/${selectedExamId}/publish-scores?publish=${publish}`);
-    setMsg(publish ? '📢 Đã công bố điểm kỳ thi cho sinh viên!' : '🔒 Đã ẩn điểm kỳ thi.');
+    setErr('');
+    try {
+      await api.post(`/api/exams/${selectedExamId}/publish-scores?publish=${publish}`);
+      setExams(prev => prev.map(e => String(e.id) === selectedExamId ? { ...e, isScorePublished: publish } : e));
+      setMsg(publish ? '📢 Đã công bố điểm kỳ thi cho sinh viên!' : '🔒 Đã ẩn điểm kỳ thi.');
+    } catch (ex: any) {
+      setErr(ex?.response?.data || 'Không thể cập nhật trạng thái công bố điểm.');
+    }
   };
 
   const exportCsv = () => {
-    const header = 'SubmissionId,StudentId,StudentName,Question,Status,Score,TimeMs,SubmittedAt,AiWarning\n';
-    const rows = results.map(r =>
-      `${r.id},${r.studentId},"${r.studentName}","${r.questionTitle}",${r.status},${r.score ?? ''},${r.executionTimeMs ?? ''},${r.submittedAt},"${(r.aiWarning || '').replace(/"/g, '""')}"`
-    ).join('\n');
-    const blob = new Blob(['\uFEFF' + header + rows], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `bang-diem-ky-thi-${selectedExamId}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadCsv(
+      `bang-diem-ky-thi-${selectedExamId}.csv`,
+      ['SubmissionId', 'StudentId', 'StudentName', 'Question', 'Status', 'Score', 'TimeMs', 'SubmittedAt', 'AiWarning'],
+      results.map(r => [r.id, r.studentId, r.studentName, r.questionTitle, r.status, r.score ?? '', r.executionTimeMs ?? '', r.submittedAt, r.aiWarning || ''])
+    );
   };
+
+  const exportPlagiarismCsv = () => {
+    downloadCsv(
+      `dao-van-cau-${selectedQId}.csv`,
+      ['SubmissionA', 'StudentA', 'SubmissionB', 'StudentB', 'SimilarityPercent'],
+      pairs.map(p => [p.submissionA, p.studentA, p.submissionB, p.studentB, p.similarityPercent])
+    );
+  };
+
+  const exportProctorCsv = () => {
+    downloadCsv(
+      `giam-sat-ky-thi-${selectedExamId}.csv`,
+      ['ID', 'StudentId', 'StudentName', 'EventType', 'Details', 'IpAddress', 'CreatedAt'],
+      proctorLogs.map(p => [p.id, p.studentId, p.studentName, p.eventType, p.details || '', p.ipAddress || '', p.createdAt])
+    );
+  };
+
+  const exportAuditCsv = () => {
+    downloadCsv(
+      'audit-logs.csv',
+      ['ID', 'Actor', 'Action', 'TargetEntity', 'TargetId', 'Details', 'CreatedAt'],
+      logs.map(l => [l.id, l.actor, l.action, l.targetEntity, l.targetId, l.details || '', l.createdAt])
+    );
+  };
+
+  const selectedExam = exams.find(e => String(e.id) === selectedExamId);
+  const plagiarismQuestions = [
+    ...questions,
+    ...results
+      .filter(r => !questions.some(q => q.id === r.questionId))
+      .filter((r, idx, arr) => arr.findIndex(x => x.questionId === r.questionId) === idx)
+      .map(r => ({ id: r.questionId, title: `${r.questionTitle} (Kỳ thi)` }))
+  ];
 
   const scoredResults = results.filter(r => r.score !== null && r.score !== undefined);
   const avgScore = scoredResults.length > 0
@@ -191,6 +244,7 @@ export default function TeacherGradingPage() {
     <div>
       <h2 className="page-title">📊 Bảng điểm, Rejudge &amp; Kiểm tra Đạo văn</h2>
       {msg && <div className="alert alert-info">{msg}</div>}
+      {err && <div className="alert alert-error">{err}</div>}
 
       <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.25rem', flexWrap: 'wrap' }}>
         <button className={`btn btn-sm ${tab === 'results' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setTab('results')}>
@@ -210,9 +264,16 @@ export default function TeacherGradingPage() {
       {tab === 'results' && (
         <div className="card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.75rem' }}>
-            <select className="form-select" style={{ maxWidth: 340 }} value={selectedExamId} onChange={e => setSelectedExamId(e.target.value)}>
-              {exams.map(e => <option key={e.id} value={e.id}>{e.title}</option>)}
-            </select>
+            <div style={{ display: 'flex', gap: '0.6rem', alignItems: 'center', flexWrap: 'wrap' }}>
+              <select className="form-select" style={{ maxWidth: 340 }} value={selectedExamId} onChange={e => setSelectedExamId(e.target.value)}>
+                {exams.map(e => <option key={e.id} value={e.id}>{e.title}</option>)}
+              </select>
+              {selectedExam && (
+                <span className={`badge ${selectedExam.isScorePublished ? 'badge-green' : 'badge-yellow'}`}>
+                  {selectedExam.isScorePublished ? '📢 Đang công bố điểm' : '🔒 Đang ẩn điểm SV'}
+                </span>
+              )}
+            </div>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               {canFinalizeScore && (
                 <>
@@ -324,12 +385,15 @@ export default function TeacherGradingPage() {
         <div className="card">
           <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap' }}>
             <select className="form-select" style={{ maxWidth: 320 }} value={selectedQId} onChange={e => setSelectedQId(e.target.value)}>
-              {questions.map(q => <option key={q.id} value={q.id}>{q.title}</option>)}
+              {plagiarismQuestions.map(q => <option key={q.id} value={q.id}>{q.title}</option>)}
             </select>
             <input type="number" className="form-input" style={{ width: 110 }} value={threshold}
               onChange={e => setThreshold(Number(e.target.value))} min={10} max={100} />
             <span style={{ fontSize: '0.85rem', color: '#64748b' }}>% ngưỡng</span>
             <button className="btn btn-primary btn-sm" onClick={checkPlagiarism}>🔍 Quét đạo văn</button>
+            <button className="btn btn-success btn-sm" onClick={exportPlagiarismCsv} disabled={pairs.length === 0}>
+              📥 Xuất CSV
+            </button>
           </div>
           {pairs.length === 0 ? (
             <div style={{ color: '#64748b', fontSize: '0.9rem' }}>Không phát hiện cặp bài nộp nào vượt ngưỡng {threshold}%.</div>
@@ -366,10 +430,13 @@ export default function TeacherGradingPage() {
 
       {tab === 'proctor' && (
         <div className="card">
-          <div style={{ marginBottom: '1rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
             <select className="form-select" style={{ maxWidth: 340 }} value={selectedExamId} onChange={e => setSelectedExamId(e.target.value)}>
               {exams.map(e => <option key={e.id} value={e.id}>{e.title}</option>)}
             </select>
+            <button className="btn btn-success btn-sm" onClick={exportProctorCsv} disabled={proctorLogs.length === 0}>
+              📥 Xuất nhật ký CSV
+            </button>
           </div>
           {proctorLogs.length === 0 ? (
             <div style={{ color: '#64748b' }}>Chưa ghi nhận vi phạm nào trong kỳ thi này.</div>
@@ -408,6 +475,13 @@ export default function TeacherGradingPage() {
 
       {tab === 'audit' && (
         <div className="card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '1rem' }}>
+            <input className="form-input" style={{ maxWidth: 300 }} placeholder="🔍 Lọc hành động, người dùng, chi tiết..."
+              value={auditSearch} onChange={e => setAuditSearch(e.target.value)} />
+            <button className="btn btn-success btn-sm" onClick={exportAuditCsv} disabled={logs.length === 0}>
+              📥 Xuất AuditLog CSV
+            </button>
+          </div>
           {logs.length === 0 ? (
             <div style={{ color: '#64748b' }}>Chưa có nhật ký thao tác nào.</div>
           ) : (

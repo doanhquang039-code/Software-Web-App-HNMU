@@ -18,8 +18,8 @@ RUN dotnet publish backend/WebChamThi.API/WebChamThi.API.csproj -c Release -o /a
 # Stage 3: Runtime
 FROM mcr.microsoft.com/dotnet/aspnet:9.0
 WORKDIR /app
-# Cài Docker CLI để Backend gọi được Docker Engine trên host qua socket
-RUN apt-get update && apt-get install -y docker.io && rm -rf /var/lib/apt/lists/*
+# Cài Docker CLI để Backend gọi được Docker Engine trên host qua socket + curl cho healthcheck
+RUN apt-get update && apt-get install -y docker.io curl && rm -rf /var/lib/apt/lists/*
 COPY --from=backend-build /app/publish .
 EXPOSE 5050
 ENV ASPNETCORE_URLS=http://+:5050

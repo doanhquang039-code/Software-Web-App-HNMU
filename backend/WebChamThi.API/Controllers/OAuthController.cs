@@ -24,11 +24,20 @@ public class OAuthController : ControllerBase
     [HttpGet("login/{provider}")]
     public IActionResult Login(string provider, [FromQuery] string returnUrl = "/")
     {
+        var canonical = provider.ToLowerInvariant() switch
+        {
+            "google" => "Google",
+            "microsoft" => "Microsoft",
+            _ => null
+        };
+        if (canonical is null) return BadRequest("Provider OAuth không hợp lệ.");
+
+        var safeReturn = SanitizeReturnUrl(returnUrl);
         var props = new AuthenticationProperties
         {
-            RedirectUri = Url.Action(nameof(Callback), new { provider, returnUrl })
+            RedirectUri = Url.Action(nameof(Callback), new { provider = canonical, returnUrl = safeReturn })
         };
-        return Challenge(props, provider);
+        return Challenge(props, canonical);
     }
 
     // Bước 2: Google/Microsoft redirect về đây sau khi user đồng ý
@@ -40,19 +49,28 @@ public class OAuthController : ControllerBase
         if (!result.Succeeded)
             return Unauthorized("Xác thực bên ngoài thất bại.");
 
-        var email = result.Principal?.FindFirst(System.Security.Claims.ClaimTypes.Email)?.Value;
-        var name  = result.Principal?.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value;
+        var email = result.Principal?.FindFirst(System.Security.Claims.ClaimTypes.Email)?.Value?.Trim();
+        var name  = result.Principal?.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value?.Trim();
         if (string.IsNullOrEmpty(email))
             return BadRequest("Không lấy được email từ provider.");
 
-        // Tìm hoặc tạo user nội bộ (auto-register khi đăng nhập lần đầu)
-        var user = await _db.Users.FirstOrDefaultAsync(u => u.Email == email, ct);
+        // Tìm hoặc tạo user nội bộ (tránh trùng Username giữa các domain email khác nhau)
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Email.ToLower() == email.ToLower(), ct);
         if (user is null)
         {
+            var baseUsername = email.Split('@')[0].Trim();
+            if (baseUsername.Length > 40) baseUsername = baseUsername[..40];
+            var candidate = baseUsername;
+            var suffix = 1;
+            while (await _db.Users.AnyAsync(u => u.Username == candidate, ct))
+            {
+                candidate = $"{baseUsername}_{suffix++}";
+            }
+
             user = new User
             {
-                Username = email.Split('@')[0],
-                FullName = name ?? email,
+                Username = candidate,
+                FullName = string.IsNullOrWhiteSpace(name) ? candidate : name,
                 Email    = email,
                 PasswordHash = string.Empty,
                 Role = UserRole.Student
@@ -65,7 +83,13 @@ public class OAuthController : ControllerBase
         await HttpContext.SignOutAsync("ExternalCookies");
 
         var token = _jwt.GenerateToken(user);
-        return Redirect($"/auth/callback?token={token}&returnUrl={Uri.EscapeDataString(returnUrl)}");
+        return Redirect($"/auth/callback?token={token}&returnUrl={Uri.EscapeDataString(SanitizeReturnUrl(returnUrl))}");
+    }
+
+    private static string SanitizeReturnUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return "/";
+        return url.StartsWith('/') && !url.StartsWith("//") && !url.StartsWith("/\\") ? url : "/";
     }
 }
 
